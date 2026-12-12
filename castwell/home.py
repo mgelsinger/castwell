@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 
-from . import desktop
+from . import home_runtime as runtime
 
 WEIGHTS = Path("/models")
 SPEECH = "large-v3"
@@ -19,7 +19,7 @@ GGUF = "qwen.gguf"
 CLASSIFIER = "http://127.0.0.1:8089/v1"
 # Systran/faster-whisper-large-v3, revision edaa852ec7e145841d8ffdb056a99866b5f0a478.
 FILES = {
-    GGUF: desktop.REVIEWED_QWEN_SHA256,
+    GGUF: runtime.REVIEWED_QWEN_SHA256,
     f"{SPEECH}/model.bin": "69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1",
     f"{SPEECH}/config.json": "a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9",
     f"{SPEECH}/preprocessor_config.json": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
@@ -66,7 +66,7 @@ def configure():
                       CASTWELL_AI_POLICY="fast", CASTWELL_CLASSIFIER_SLEEP_ADDRESS=CLASSIFIER,
                       CASTWELL_TRANSCRIPTION_MODEL=str(WEIGHTS / SPEECH), CASTWELL_MODEL_CACHE=str(WEIGHTS),
                       HF_HUB_OFFLINE="1", NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
-    desktop.install_local_processing_guards(CLASSIFIER, reviewed_qwen=True, home=True)
+    runtime.install_processing_guards(CLASSIFIER, WEIGHTS / SPEECH)
 
 
 def run():
@@ -75,14 +75,13 @@ def run():
     from .app import create_app
 
     directory = Path(os.environ["CASTWELL_DATA_DIR"])
-    with desktop.LibraryLock(directory, 8000, "home"):
+    with runtime.LibraryLock(directory, 8000, "home"):
         verify_weights(WEIGHTS)
-        gpu = desktop.cuda_check()
+        gpu = runtime.cuda_check()
         if not gpu["ready"]:
             raise RuntimeError(" ".join(gpu["errors"]))
         print("CUDA float16 and GPU VAD ready. CPU fallback disabled.", flush=True)
-        command = desktop.classifier_command("/opt/llama/llama-server", WEIGHTS / GGUF, 8089, reviewed_qwen=True)
-        command += ["--device", "CUDA0", "--no-webui"]
+        command = runtime.classifier_command("/opt/llama/llama-server", WEIGHTS / GGUF, 8089)
         server = uvicorn.Server(uvicorn.Config(
             create_app(directory), host="127.0.0.1", port=8000, access_log=False,
             proxy_headers=True, forwarded_allow_ips="127.0.0.1", timeout_graceful_shutdown=30))
@@ -95,7 +94,7 @@ def run():
             try:
                 for line in child.stdout:
                     if "offloaded" in line and "layers to GPU" in line:
-                        count = desktop.verify_gpu_offload(line)
+                        count = runtime.verify_gpu_offload(line)
                         print(f"Classifier ready on CUDA0 with all {count} layers.", flush=True)
                         offloaded.set()
             finally:
@@ -108,7 +107,7 @@ def run():
             while not server.should_exit and time.monotonic() < deadline:
                 if offloaded.wait(.25):
                     try:
-                        models = desktop._request_json(CLASSIFIER + "/models")
+                        models = runtime._request_json(CLASSIFIER + "/models")
                         if any(row.get("id") == "castwell-local" for row in models["data"]):
                             break
                     except (OSError, ValueError, KeyError):
@@ -126,7 +125,7 @@ def run():
             if not server.started or not reader.is_alive():
                 raise RuntimeError("Home service lost its CUDA classifier or could not start.")
         finally:
-            desktop.DesktopController._terminate_owned(child)
+            runtime.terminate_owned(child)
             reader.join(timeout=5)
             child.stdout.close()
 
@@ -134,5 +133,9 @@ def run():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--prepare"]:
         verify_weights(WEIGHTS, Path("/input"))
+    elif sys.argv[1:] == ["--verify"]:
+        verify_weights(WEIGHTS)
+    elif sys.argv[1:]:
+        raise SystemExit("Expected no arguments, --verify or --prepare")
     else:
         run()

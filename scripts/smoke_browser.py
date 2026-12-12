@@ -138,8 +138,9 @@ def app_server(workspace, artifacts):
                        NO_PROXY="127.0.0.1,localhost,::1", no_proxy="127.0.0.1,localhost,::1")
     log_path = workspace / "app.log"
     with log_path.open("wb") as log:
-        process = subprocess.Popen([sys.executable, "-m", "castwell", "--host", "127.0.0.1", "--port", str(port),
-                                    "--data-dir", str(workspace / "library")], cwd=ROOT, env=environment,
+        environment["CASTWELL_DATA_DIR"] = str(workspace / "library")
+        process = subprocess.Popen([sys.executable, "-m", "uvicorn", "castwell.app:create_app", "--factory",
+                                    "--host", "127.0.0.1", "--port", str(port)], cwd=ROOT, env=environment,
                                    stdout=log, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 20
@@ -758,6 +759,52 @@ def check_mobile_resume(page, base, episode_id, local_only):
         assert page.request.patch(state_path, data={"position": previous}).ok
 
 
+def check_home_review(browser, base, playback_id):
+    """Simulate the managed settings response and use the real cut controls."""
+    from playwright.sync_api import expect
+    context = browser.new_context(base_url=base, viewport={"width": 390, "height": 844}, is_mobile=True)
+    try:
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        def managed_catalogue(route):
+            response = route.fetch()
+            payload = response.json()
+            payload["settings"]["home_server"] = True
+            route.fulfill(response=response, json=payload)
+
+        page.route("**/api/episodes", managed_catalogue)
+        cuts = [
+            {"start": 1, "end": 1.72, "text": "Station identification."},
+            {"start": 2, "end": 6, "text": "A shout out to our listeners."},
+            {"start": 7, "end": 10, "text": "In our extended content for premium members..."},
+            {"start": 11, "end": 12, "text": "Offer ends today."},
+            {"start": 13, "end": 19, "text": "Our sponsor has an offer."},
+        ]
+        rows = [dict(c, source="ai", approved=False, requires_review=True, confidence=0,
+                     approval_metadata={"confidence_kind": "not_calibrated"}) for c in cuts]
+        assert page.request.post(f"/api/episodes/{playback_id}/cuts", data={"cuts": rows}).ok
+        page.goto(base, wait_until="networkidle")
+        page.locator("#library-search").fill("Playback position regression")
+        page.locator("#episodes").get_by_role("button", name="Open Playback position regression", exact=True).click()
+        page.locator("#tab-cuts").click()
+        expect(page.locator("#short-cut-help")).to_be_visible()
+        expect(page.locator(".cut-confidence").first).to_have_text("Unscored")
+        page.locator("#select-all-cuts").click()
+        expect(page.locator("#cut-selection-count")).to_have_text("2 of 5 selected")
+        expect(page.locator(".cut-row.short-cut input:checked")).to_have_count(0)
+        expect(page.locator("#select-all-cuts")).to_be_disabled()
+        page.locator("#clear-cut-selection").click()
+        page.locator(".cut-row.short-cut input[type=checkbox]").first.check()
+        page.locator("#select-all-cuts").click()
+        expect(page.locator("#cut-selection-count")).to_have_text("3 of 5 selected")
+        expect(page.locator(".cut-row.short-cut input:checked")).to_have_count(1)
+        page.locator("#clear-cut-selection").click()
+        expect(page.locator("#cut-selection-count")).to_have_text("0 of 5 selected")
+        assert not any(c["approved"] for c in episode(page, playback_id)["cuts"])
+    finally:
+        context.close()
+
+
 def run_browser(base, feed, audio, transcript_file, workspace, chromium, artifacts):
     from playwright.sync_api import sync_playwright, expect
 
@@ -1232,6 +1279,8 @@ def run_browser(base, feed, audio, transcript_file, workspace, chromium, artifac
             run_suite_browser(page, feed, workspace, screenshot)
             run_catalogue_browser(page, feed, screenshot, auto_accept)
             run_coverage_browser(page, base, playback_audio)
+            note("Browser: require individual review for brief AI proposals, credits and member teasers")
+            check_home_review(browser, base, playback_id)
             assert not errors, "Browser errors:\n" + "\n".join(errors)
             note("PASS: gallery upload, review, real audio exports/playback, revision recovery, downloads, subscriptions, show preferences, mixed batches, ZIP archives, and desktop/mobile layouts")
         except Exception:

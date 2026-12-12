@@ -19,6 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, ConfigDict
+from starlette.datastructures import MutableHeaders
 
 from . import processing, __version__
 from .feeds import read_feed
@@ -188,6 +189,8 @@ def create_app(data_dir=None):
     feed_refresh_lock = threading.Lock()
     feed_refresh_state = {'status': 'idle', 'results': [], 'total': 0, 'completed': 0}
     export_slots = threading.BoundedSemaphore(2)
+    transfer_lock = threading.Lock()
+    transfers_active = 0
 
     @asynccontextmanager
     async def lifespan(app):
@@ -202,8 +205,7 @@ def create_app(data_dir=None):
     app.add_middleware(AllowedHosts)
     app.state.library, app.state.jobs, app.state.settings = library, jobs, settings
 
-    @app.middleware('http')
-    async def local_requests(request: Request, call_next):
+    def reject_request(request: Request):
         # A local service must not accept mutations from arbitrary web pages.
         if request.method not in ('GET', 'HEAD', 'OPTIONS'):
             origin = request.headers.get('origin')
@@ -217,14 +219,45 @@ def create_app(data_dir=None):
                     return JSONResponse({'detail': 'The upload exceeds the allowed size'}, status_code=413)
             except ValueError:
                 return JSONResponse({'detail': 'Invalid content length'}, status_code=400)
-        response = await call_next(request)
-        response.headers['X-Content-Type-Options'] = 'nosniff'
-        # Chromium gives native POST forms Origin:null under no-referrer.
-        # Same-origin retains useful form provenance while sending no referrer
-        # to external podcast artwork or other external destinations.
-        response.headers['Referrer-Policy'] = 'same-origin'
-        response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: http: data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-        return response
+
+    def local_requests(app):
+        # Keep the ASGI stream intact. Multipart parsing starts before the
+        # route runs, and ZIP cleanup must finish even when sending fails.
+        async def tracked(scope, receive, send):
+            nonlocal transfers_active
+            if scope['type'] != 'http':
+                return await app(scope, receive, send)
+            error = reject_request(Request(scope))
+            if error is not None:
+                return await error(scope, receive, send)
+
+            async def send_response(message):
+                if message['type'] == 'http.response.start':
+                    headers = MutableHeaders(scope=message)
+                    headers['X-Content-Type-Options'] = 'nosniff'
+                    # Chromium gives native POST forms Origin:null under no-referrer.
+                    headers['Referrer-Policy'] = 'same-origin'
+                    headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: http: data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+                await send(message)
+
+            path = scope['path']
+            is_transfer = (
+                path in ('/api/audio', '/api/feeds/export', '/static/castwell-source.zip')
+                or path.startswith(('/media/', '/api/export/'))
+                or (scope['method'] == 'POST' and path.startswith('/api/feeds'))
+                or (path.startswith('/api/episodes/') and path.endswith(('/transcript', '/decisions'))))
+            if not is_transfer:
+                return await app(scope, receive, send_response)
+            with transfer_lock:
+                transfers_active += 1
+            try:
+                await app(scope, receive, send_response)
+            finally:
+                with transfer_lock:
+                    transfers_active -= 1
+        return tracked
+
+    app.add_middleware(local_requests)
 
     @app.exception_handler(KeyError)
     async def missing(request, exc):
@@ -285,8 +318,11 @@ def create_app(data_dir=None):
         snapshot = jobs.snapshot()
         with feed_refresh_lock:
             refresh = {key: feed_refresh_state[key] for key in ('status', 'total', 'completed')}
+        with transfer_lock:
+            transfers = transfers_active
         return {'status': 'ok', 'version': __version__, 'startup_time': started_at,
                 'refresh': refresh, 'refresh_running': refresh['status'] == 'running',
+                'transfers_active': transfers,
                 'queue': {'total': len(snapshot), 'queued': sum(item['status'] == 'queued' for item in snapshot),
                           'active': sum(item['status'] != 'queued' for item in snapshot)}}
 
@@ -592,6 +628,8 @@ def create_app(data_dir=None):
 
     @app.post('/api/models/prepare', status_code=202)
     def prepare_model():
+        if settings.get().get('home_server'):
+            raise HTTPException(409, 'The home server manages its pinned speech model during setup.')
         with jobs.lock:
             if jobs.pending:
                 raise HTTPException(409, 'Finish queued episodes before preparing a speech model.')
@@ -604,6 +642,8 @@ def create_app(data_dir=None):
     def check_detector(detector):
         if detector not in (None, 'auto', 'heuristic', 'ai'):
             raise ValueError('Detector must be auto, heuristic, or ai')
+        if detector == 'heuristic' and settings.get().get('home_server'):
+            raise ValueError('The home server requires its managed CUDA classifier. Choose ai or auto.')
 
     def check_process_options(body):
         check_detector(body.detector)

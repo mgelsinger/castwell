@@ -2,7 +2,30 @@
 
 This is a local deployment check on Windows with Docker Desktop, Linux x86-64 containers and a GeForce RTX 3090 Ti. It uses the [home profile](../home.md), pinned CUDA llama.cpp b11146, Qwen3.8-27B Q4_K_M, large-v3 speech, batch eight and fast v10 with manual review. There were no paid model calls. The Windows installer and portable ZIP remain the earlier, separately tested artifacts.
 
-## Full episode on the home server
+## Four complete episodes
+
+The **0.6.0rc1 Docker candidate is for reviewed editing**. The five-minute goal was met on two of four recordings. The two shorter programs took longer per hour of audio. Each required a full-context classification and a word-boundary pass. Paid API usage was zero.
+
+| Show and recording | Audio | Ready for review | With MP3 preview | Time per audio hour | Proposals | Coverage gaps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stuff They Don't Want You to Know, Aug 27 | 79:55 | 5:14 | 6:06 | 4:35 | 18 | 7 |
+| The Diary of a CEO, Sep 25 | 32:26 | 2:04 | 2:21 | 4:21 | 2 | 2 |
+| Stuff You Should Know, Oct 7 | 15:56 | 2:49 | 2:58 | 11:12 | 6 | 5 |
+| Skeptoid, Oct 6 | 17:40 | 3:40 | 3:57 | 13:25 | 8 | 8 |
+
+The three additional runs used the Docker-only server with the same pinned GPU models and fast v10 decisions as the August run. Each started with a separate empty library, no network outside the container and a sleeping classifier. Times include a local upload, queue, waveform, fresh transcription, model wake, both detection passes and a separate preview using copies of all proposals. No database approvals were saved. Setup, server startup, external transfers and listening time are excluded. Some browser or fixture checks overlapped these runs. All four transcripts had gaps and no unresolved model word labels. These describe separate checks. Missing words can still hide errors.
+
+### Additional recording observations
+
+- **The Diary of a CEO.** Both Wayfair reads were selected, 3.59-20.13 and 1909.62-1928.32 seconds. The joke about paying for a compliment and the closing reference to the full interview stayed. The second cut's start differs from the historical excerpt by about 0.9 seconds. The new transcript puts the end of the joke at 1909.25. Listen before trusting the exact join.
+- **Stuff You Should Know.** The opening and middle breaks overlapped all four previously annotated product reads. The closing catalogue invitation was selected. An additional 0.72-second proposed cut at 2.59-3.31 was part of a network identity. A separate 0.64-second single-word cut at 459.22 also warranted review.
+- **Skeptoid.** The model found both paid-event segments and the software sponsor in the annotated first ten minutes. It also proposed removing an 11.60-second premium-content teaser at 35.73-47.33 with no direct offer. A 14.34-second supporter acknowledgment at 961.14-975.48 looked editorial on inspection. The preceding membership pitch ends on a questionable single-word boundary. These are reasons to keep those passages out of bulk approval.
+
+After these runs the home browser began skipping AI suggestions under one second and selected acknowledgment or member-teaser phrases during bulk selection. A listener can approve or discard each separately. The change leaves the model decisions, timestamps and measurements above intact. Matching a phrase can also hold back real sales pitches. It cannot catch every editorial passage. This is a browser safeguard, not a new model evaluation.
+
+These are development recordings with partial, provisional transcript references. The historical annotations predate the expanded podcast promo policy. They are useful for named checks, not a complete accuracy score. No result certifies zero lost program audio or a maximum of five residual ad seconds per hour. No full acoustic review was performed.
+
+## Full August comparison
 
 **The Docker run met the five-minute goal at 4:35.11 per audio hour including a preview render.** The same August 27 recording of *Stuff They Don't Want You to Know* took 4:49.60 per audio hour in the [earlier Windows source run](2026-10-31-current-policy-cuda.md). Both used fast v10 and the same RTX 3090 Ti. These are single observations with different startup and timing boundaries. They establish that Docker can run this workload on this PC. They do not establish a general speed advantage.
 
@@ -31,7 +54,15 @@ The container saw all 24 logical CPUs and the 62.7 GiB WSL Linux memory pool. It
 
 Across 108 two-second samples with over 18 GiB of board memory in use, mean GPU utilization was 93%. Sampled board power peaked near 448 W and temperature at 75 C. The card often reached its normal software power limit. No thermal slowdown was recorded. Free video memory briefly fell to 37 MiB across all applications. Keep the serial queue and avoid GPU-heavy games while processing. No Windows, WSL, power or driver settings were changed.
 
-## Default deployment verification
+## Docker release candidate checks
+
+A clean source export built and ran as a second Compose project with its own library, login and certificate. It mounted the existing model volume read-only. The server verified the pinned model files, loaded all 66 classifier layers on CUDA and passed the GPU voice activity check.
+
+The authenticated test used a 20-second WAV. Processing took 17.19 seconds. The recording reached review with no proposed cuts. A deliberate one-second edit rendered in 1.06 seconds and produced a 19.08-second MP3. A second session saw playback progress, a stale edit was rejected and the original remained available through RSS. After stopping the test project, the backup tool verified the archive and the one-episode SQLite database. This exercise used cached models and a separate test library.
+
+The home server upgraded from 0.5.6 with the same password, certificate and address after an offline backup. Chromium checks at 320, 390 and 1440 pixels passed, and a separate client verified the certificate and sign-in challenge. The full browser exercise covered mixed batches, individual review, exports, recovery and playback. A separate audio test used two synthetic hour-long recordings, supplied transcripts and predetermined edits to verify the batch and ZIP paths independently of inference.
+
+## Earlier default deployment verification
 
 The home image was rebuilt and started from `compose.yaml`. The HTTPS address, saved login and certificate were unchanged. A second Docker client received the expected 401 challenge over verified HTTPS. Authenticated Chromium checks passed at 320, 390 and 1440 pixels. All 49 files served in the updated source archive matched the build inputs. The hardware status command left the classifier sleeping. The separate loopback image built successfully and the compatibility file resolved to the same home configuration.
 

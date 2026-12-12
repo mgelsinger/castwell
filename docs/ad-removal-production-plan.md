@@ -1,4 +1,8 @@
-# Deliver the specified ad-removal workflow
+# Docker release status
+
+The [Docker operation guide](production.md) and [current validation record](validation.md) supersede the earlier native deployment plan. The public candidate requires human approval of cuts. Complete listening-based accuracy and performance across show lengths remain open. The history below is retained to explain the selection of the detector and previous release targets.
+
+## Deliver the specified ad-removal workflow
 
 The release requirement is batch podcast preparation with accurate removal of real advertisements, preservation of unpaid parody and program speech, a per-podcast Remove ads or Keep original choice, and working CUDA-only portable and installer applications. Library features alone do not satisfy this requirement.
 

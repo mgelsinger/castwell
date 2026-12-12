@@ -1,12 +1,13 @@
 """Home model staging and policy checks with tiny files and no inference."""
 import hashlib
 import io
+import json
 import os
 from unittest.mock import Mock
 
 import pytest
 
-from castwell import config, desktop, home, processing
+from castwell import config, home_runtime, home, processing
 from castwell.library import Library
 
 
@@ -180,7 +181,7 @@ def test_startup_refuses_unavailable_cuda_before_launching_processes(tmp_path, m
     home.verify_weights(target, source)
     monkeypatch.setenv("CASTWELL_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(home, "configure", lambda: None)
-    monkeypatch.setattr(desktop, "cuda_check", lambda: {"ready": False, "errors": ["CUDA unavailable"]})
+    monkeypatch.setattr(home_runtime, "cuda_check", lambda: {"ready": False, "errors": ["CUDA unavailable"]})
     monkeypatch.setattr(home.subprocess, "Popen", lambda *a, **kw: pytest.fail("Unexpected classifier launch"))
     with pytest.raises(RuntimeError, match="CUDA unavailable"):
         home.run()
@@ -195,8 +196,8 @@ def test_classifier_without_gpu_proof_never_admits_requests(tmp_path, monkeypatc
     home.verify_weights(target, source)
     monkeypatch.setenv("CASTWELL_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(home, "configure", lambda: None)
-    monkeypatch.setattr(desktop, "cuda_check", lambda: {"ready": True})
-    monkeypatch.setattr(desktop, "_request_json", lambda *_: pytest.fail("Unexpected model request"))
+    monkeypatch.setattr(home_runtime, "cuda_check", lambda: {"ready": True})
+    monkeypatch.setattr(home_runtime, "_request_json", lambda *_: pytest.fail("Unexpected model request"))
     monkeypatch.setattr(app, "create_app", lambda directory: Mock())
     server = Mock(should_exit=False)
     monkeypatch.setattr(uvicorn, "Server", Mock(return_value=server))
@@ -216,3 +217,35 @@ def test_classifier_without_gpu_proof_never_admits_requests(tmp_path, monkeypatc
     server.run.assert_not_called()
     child.terminate.assert_called_once()
     assert child.stdout.closed
+
+
+def test_library_lock_prevents_second_backend_and_releases_after_error(tmp_path):
+    with pytest.raises(RuntimeError, match="fixture failed"):
+        with home_runtime.LibraryLock(tmp_path, 8765, "owner"):
+            owner = json.loads((tmp_path / "runtime/backend-owner.json").read_text())
+            assert owner["port"] == 8765
+            with pytest.raises(RuntimeError, match="Another Castwell backend"):
+                with home_runtime.LibraryLock(tmp_path, 8766, "other"):
+                    pytest.fail("second lock admitted")
+            raise RuntimeError("fixture failed")
+    with home_runtime.LibraryLock(tmp_path, 8766, "newowner"):
+        assert (tmp_path / "runtime/backend-owner.json").is_file()
+    assert not (tmp_path / "runtime/backend-owner.json").exists()
+
+
+def test_only_complete_gpu_offload_is_accepted():
+    for line in ("", "offloaded 15/66 layers to GPU", "offloaded 0/0 layers to GPU"):
+        with pytest.raises(RuntimeError, match="did not offload all layers"):
+            home_runtime.verify_gpu_offload(line)
+    assert home_runtime.verify_gpu_offload("offloaded 66/66 layers to GPU") == 66
+
+
+def test_owned_classifier_is_reaped_after_timeout():
+    import subprocess
+    child = Mock()
+    child.poll.return_value = None
+    child.wait.side_effect = [subprocess.TimeoutExpired("classifier", 10), None]
+    home_runtime.terminate_owned(child)
+    child.terminate.assert_called_once()
+    child.kill.assert_called_once()
+    assert child.wait.call_count == 2

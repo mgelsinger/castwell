@@ -26,15 +26,12 @@ RUN --mount=type=secret,id=build_ca,mode=0444 \
     && python3 -m venv /opt/castwell
 
 WORKDIR /app
-COPY pyproject.toml ./
-# faster-whisper declares CPU ONNX unconditionally. Install its other runtime
-# dependencies explicitly so the shared onnxruntime namespace is GPU-only.
+COPY packaging/docker-requirements.lock /app/packaging/
+# faster-whisper declares CPU ONNX unconditionally. The complete lock replaces
+# that package with the GPU build, which provides the same Python namespace.
 RUN --mount=type=secret,id=build_ca,mode=0444 \
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi \
-    && python -c 'import tomllib; print(*tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"], sep="\n")' > /tmp/app-requirements \
-    && python -m pip install -r /tmp/app-requirements av==16.1.0 ctranslate2==4.8.2 \
-        huggingface-hub==1.33.0 tokenizers==0.23.2 onnxruntime-gpu==1.23.2 \
-    && python -m pip install --no-deps faster-whisper==1.2.1 \
+    && python -m pip install --no-deps --only-binary=:all: --require-hashes -r packaging/docker-requirements.lock \
     && python -c 'import faster_whisper, onnxruntime; assert "CUDAExecutionProvider" in onnxruntime.get_available_providers()'
 
 COPY README.md LICENSE NOTICE ./
@@ -43,14 +40,8 @@ RUN chmod -R a+rX /app
 
 USER 10001:10001
 VOLUME ["/data", "/models"]
-EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8000/api/live', timeout=5).close()"
-ENTRYPOINT ["python", "-m", "castwell"]
-CMD ["--host", "0.0.0.0", "--port", "8000"]
-
-# Explicit alternative for loopback users with their own classifier.
-FROM runtime AS local
 
 # The default image only serves loopback inside the HTTPS gateway's namespace.
 FROM runtime AS home
@@ -62,6 +53,6 @@ RUN --mount=type=bind,from=classifier,source=/,target=/release \
 RUN --mount=type=bind,target=/src cd /src \
     && python -m zipfile -c /app/castwell/static/castwell-source.zip \
        castwell scripts packaging docs README.md LICENSE NOTICE pyproject.toml Dockerfile .dockerignore \
-       compose.yaml compose.local.yaml compose.home.yaml
+       compose.yaml compose.home.yaml
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "castwell.home"]

@@ -6,12 +6,18 @@ library. This checks workflow and transport. Ad accuracy needs separate review.
 from __future__ import annotations
 
 import argparse
+from io import BytesIO
 import json
 from pathlib import Path
+import posixpath
+import re
+import stat
 import time
 from urllib.parse import urlsplit
 import wave
 from xml.etree import ElementTree as ET
+import zipfile
+import zlib
 
 import requests
 
@@ -23,6 +29,80 @@ class SmokeFailure(Exception):
 def check(condition, message):
     if not condition:
         raise SmokeFailure(message)
+
+
+SOURCE_URL = "/static/castwell-source.zip"
+REQUIRED_SOURCE = {
+    "README.md", "LICENSE", "NOTICE", "pyproject.toml", "Dockerfile", ".dockerignore",
+    "compose.yaml", "compose.home.yaml", "packaging/Caddyfile", "packaging/docker-requirements.lock",
+    "scripts/home.py", "scripts/home_backup.py", "scripts/home_models.py", "scripts/smoke_home.py",
+    "castwell/__init__.py", "castwell/app.py", "castwell/home.py", "castwell/home_runtime.py",
+    "castwell/home_resources.py", "castwell/library.py", "castwell/jobs.py", "castwell/processing.py",
+    "castwell/static/index.html", "castwell/static/app.js", "castwell/static/style.css",
+    "docs/home.md", "docs/production.md", "docs/images/suite-desktop.png", "docs/images/suite-mobile.png",
+    "docs/images/suite-batches.png", "docs/images/ad-review.png", "docs/media/castwell-tour.gif",
+    "docs/media/castwell-tour.mp4",
+    "docs/windows.md", "docs/local-models.md", "docs/evaluations/2026-12-12-home-docker.md",
+    "docs/evaluations/2026-10-31-current-policy-cuda.md", "docs/evaluations/2026-10-31-current-policy-cuda.json",
+    "docs/evaluations/2026-10-31-listening-corrections.md", "docs/evaluations/2026-10-31-listening-corrections.json",
+    "docs/evaluations/2026-10-31-windows-promo-candidate.md", "docs/evaluations/2026-10-31-windows-promo-candidate.json",
+}
+# New source modules and guides are fine. Never accept an arbitrary local file,
+# a recording, another screenshot, an old launcher or a private configuration.
+EXTRA_SOURCE = re.compile(r"(?:castwell|scripts)/[A-Za-z0-9_]+\.py|castwell/static/[\w-]+\.(?:css|html|js)"
+                          r"|docs/(?:evaluations/|media/)?[A-Za-z0-9][A-Za-z0-9_.-]*\.md")
+PRIVATE_NAME = re.compile(r"(?:^|[/_.-])(?:passwords?|secrets?|credentials?|private|login|tokens?|api[_-]?keys?)"
+                          r"(?:$|[_.-])", re.I)
+SECRET = re.compile(rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\$2[aby]\$\d\d\$[./0-9A-Za-z]{53}"
+                    rb"|\b(?:apikey_|hf_|sk-)[A-Za-z0-9_-]{20,}")
+
+
+def check_source_zip(content: bytes) -> int:
+    """Inspect the authenticated build source in memory, without extraction or execution."""
+    files, seen = set(), set()
+    folders = {"castwell/", "castwell/static/", "scripts/", "packaging/", "docs/",
+               "docs/images/", "docs/media/", "docs/evaluations/"}
+    try:
+        with zipfile.ZipFile(BytesIO(content)) as archive:
+            check(sum(item.file_size for item in archive.infolist()) <= 64 * 1024**2,
+                  "Source ZIP exceeds the expected source and media size")
+            for item in archive.infolist():
+                name = item.filename
+                canonical = name.casefold()
+                kind = stat.S_IFMT(item.external_attr >> 16)
+                check(name == item.orig_filename and canonical not in seen and not (item.flag_bits & 1)
+                      and kind in (0, stat.S_IFDIR if item.is_dir() else stat.S_IFREG),
+                      "Unsafe or duplicate source ZIP entry")
+                seen.add(canonical)
+                if item.is_dir():
+                    check(name in folders and not item.file_size, "Unexpected source ZIP directory")
+                    continue
+                check((name in REQUIRED_SOURCE or EXTRA_SOURCE.fullmatch(name))
+                      and canonical not in {"castwell/desktop.py", "castwell/__main__.py"}
+                      and not PRIVATE_NAME.search(name), "Unexpected or private source ZIP file")
+                data = archive.read(item)  # Also verifies the entry's CRC.
+                check(data and not SECRET.search(data), "Empty file or possible credential in source ZIP")
+                if name.endswith(".png"):
+                    check(data.startswith(b"\x89PNG\r\n\x1a\n"), "Invalid screenshot in source ZIP")
+                elif name.endswith(".gif"):
+                    check(data.startswith((b"GIF87a", b"GIF89a")), "Invalid GIF in source ZIP")
+                elif name.endswith(".mp4"):
+                    check(data[4:8] == b"ftyp", "Invalid video in source ZIP")
+                files.add(name)
+            check(REQUIRED_SOURCE <= files, "Incomplete source ZIP. Missing " + ", ".join(sorted(REQUIRED_SOURCE - files)))
+            for name in files:
+                if name.endswith(".md"):
+                    for link in re.findall(r"\]\(([^)#\s]+)", archive.read(name).decode("utf-8")):
+                        if not link.startswith(("https://", "http://")):
+                            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), link))
+                            check(target in files, "Missing local documentation link target in source ZIP")
+            check(b"def create_app(" in archive.read("castwell/app.py")
+                  and SOURCE_URL.encode() in archive.read("castwell/static/index.html")
+                  and b"GNU AFFERO GENERAL PUBLIC LICENSE" in archive.read("LICENSE"),
+                  "Missing application, source link or AGPL license in source ZIP")
+    except (zipfile.BadZipFile, OSError, RuntimeError, ValueError, EOFError, zlib.error):
+        raise SmokeFailure("Invalid or corrupt source ZIP") from None
+    return len(files)
 
 
 def run(args):
@@ -71,11 +151,13 @@ def run(args):
                 time.sleep(1)
             raise SmokeFailure(f"{action} timed out, check the disposable queue")
 
-        for path in ("/", "/api/health", "/api/episodes", "/api/export/feed"):
+        for path in ("/", "/api/health", "/api/episodes", "/api/export/feed", SOURCE_URL):
             request(path, 401, session=guest)
         wrong = "wrong-password" if password != "wrong-password" else "another-password"
         request("/api/health", 401, session=guest, auth=("castwell", wrong))
-        check("Castwell" in request("/").text, "Missing browser UI")
+        page = request("/").text
+        check("Castwell" in page and SOURCE_URL in page, "Missing browser UI or source link")
+        source_files = check_source_zip(request(SOURCE_URL).content)
         health = request("/api/health").json()
         check(health["status"] == "ok" and health["queue"]["total"] == 0 and not health["refresh_running"],
               "Expected a healthy idle server")
@@ -136,6 +218,7 @@ def run(args):
         check(part.headers.get("Content-Range") == f"bytes 8-39/{size}" and len(part.content) == 32
               and (variant != "original" or part.content == audio[8:40]), "Media seeking failed")
         return {"passed": True, "version": health["version"], "https_auth": True, "origin_checks": True,
+                "source_zip_files": source_files,
                 "shared_playback": True, "cuda_segments": len(transcript["segments"]),
                 "unapproved_proposals": len(review["cuts"]), "process_seconds": seconds,
                 "stale_edit_blocked": True, "manual_render_seconds": render_seconds,

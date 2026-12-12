@@ -18,6 +18,6 @@ https://www.gnu.org/licenses/agpl-3.0.html.
 Project source: https://github.com/mgelsinger/castwell
 
 Third-party components and model weights retain their respective licenses.
-Windows distributions include a separate THIRD-PARTY-NOTICES directory.
+The Docker setup builds locally and retrieves model weights separately.
 This notice does not relicense those components or grant rights in the
 podcast recordings and other content processed with Castwell.

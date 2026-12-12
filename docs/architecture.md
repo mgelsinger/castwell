@@ -1,6 +1,6 @@
 # Architecture
 
-Castwell is a single-user FastAPI application with a SQLite library and a plain JavaScript interface. One process owns one data directory and a serial episode queue. There is no separate database service, frontend build, scheduler, or hosted inference dependency.
+Castwell is a single shared FastAPI workspace with a SQLite library and a plain JavaScript interface. A password-protected Caddy gateway and the managed CUDA server share one Docker network namespace. Only HTTPS is published. One process owns one data directory and a serial episode queue. There is no separate database service, frontend build, scheduler, or hosted inference dependency.
 
 ## Boundaries
 
@@ -20,7 +20,7 @@ Castwell is a single-user FastAPI application with a SQLite library and a plain 
 | `castwell/static/` | Gallery, subscriptions/settings dialogs, player, transcript search, waveform, and cut editor |
 | `castwell/evaluation.py`, `castwell/recording_evaluation.py` | Separate shadow comparisons on synthetic fixtures or privately held recording annotations |
 | `castwell/jev.py` | Typed comparison adapters: loopback-only Kev and separately guarded, explicit paid Jev opt-in; both return unapproved cuts |
-| `scripts/*local*` | Optional local model setup/launch helpers; see [local models](local-models.md) for pinned artifacts and runtime settings |
+| `scripts/home.py`, `castwell/home.py` | Configure Docker, verify [pinned CUDA models](local-models.md), lock the library and manage the local classifier |
 
 ## Processing and recovery
 
@@ -28,7 +28,7 @@ A job moves through queued, downloading, transcribing, detecting, and rendering 
 
 The library persists an unfinished job's operation and options in `pending_job`. An ordinary retry resumes that request, including explicit redetection, retranscription, or export, across cancellation and restart. Completed transcription and detection clear their redo flags when saving results. Successful completion clears the request; a new explicit operation replaces it, and manual decision changes clear obsolete retry intent.
 
-Queued processing also snapshots the selected speech model, language, batch size, and transcription profile. Fast detection snapshots both the episode and boundary inference profiles. An incompatible profile change prevents a silent retry under different settings. Existing speech settings default to batch size 1; the optional batch setting accepts 1 through 16 and does not replace an explicit model choice.
+Queued processing also snapshots the selected speech model, language, batch size, and transcription profile. Fast detection snapshots both the episode and boundary inference profiles. An incompatible profile change prevents a silent retry under different settings. Home speech settings default to batch size 8 and accept 1 through 16.
 
 Existing cuts or `analysis_done` preserve reviewed decisions on ordinary processing, including an intentionally empty list. Explicit redetection replaces them only after analysis succeeds and invalidates the previous export. Retranscription uses the current speech settings, backs up the prior transcript, and preserves reviewed cuts on the same audio. Importing a transcript resets analysis. Replacing a missing original recording invalidates old timestamps because a fresh download may contain different ads. Cut history is bounded to 30 revisions per episode.
 
@@ -72,7 +72,7 @@ The tested local profile requires a loopback llama.cpp service with native token
 
 The current whole-episode request uses a 6,144-token reasoning budget and an 8,192-token total output cap. Boundary requests use a separate 1,024-token reasoning budget and a 2,048-token total output cap. These fixed profiles apply independently of the general Qwen reasoning checkbox. The default timeout is 300 seconds per classifier request, with the existing explicit `CASTWELL_AI_TIMEOUT` override supported. A timeout is a failure limit, not a promise that an episode finishes within that time.
 
-This policy is experimental and always requires an explicit review action, including when it proposes no cuts. It does not turn an empty result into automatic approval. In version 0.5.3, the reviewed-Qwen desktop profile defaults to fast when there is no explicit scene/fast selection, and uses batch size 8 only when no batch preference exists. Saved desktop policy takes precedence over saved source policy; explicit choices and hosted-provider configuration remain stored unchanged. Older implicit scene defaults can migrate to fast with mandatory review. The exact reviewed artifact receives a 32,768-token native context; other local models retain their existing 8,192-token context and defaults.
+The home server requires explicit review, including when no cuts are proposed. Its verified model uses a 32,768-token context. The browser excludes AI proposals under one second and some possible acknowledgments and membership teasers from bulk selection. The listener can confirm those suggestions individually or delete them to retain that speech. This UI safeguard does not relabel model decisions or alter direct API edits.
 
 Successful fast detection writes an atomic `fast-analysis.json` sidecar inside the episode's private directory. It retains global labels, source coverage, boundary request identities, all word decisions, and unresolved word IDs, tied to transcript and proposed-cut fingerprints. It contains no API key. The job validates this evidence before replacing saved decisions. Its flags explicitly state that manual review is required and automatic acceptance is unvalidated.
 
@@ -97,7 +97,7 @@ Feed URLs, media URLs, and local audio paths stay out of public episode response
 
 The data directory contains `library.sqlite3`, original media, and cleaned exports. SQLite includes transcripts, cuts/history, flags, subscriptions, and settings. Models can live in a separate cache. Complete backups must coordinate both database and media; stop the server before copying the directory. `Library.backup(path)` uses SQLite's backup API to include committed WAL changes and atomically publish a standalone database snapshot, but does not copy audio. Stored media paths are absolute, so a full restore should retain the original data-directory path.
 
-The application has no user accounts. It binds to loopback by default, validates request hosts to resist DNS rebinding, rejects browser mutations from other origins, and serves a restrictive content security policy. Loopback hosts are allowed by default; `CASTWELL_ALLOWED_HOSTS` adds exact trusted hostnames/IPs for deployments, without wildcard matching. Host validation covers reads as well as mutations. These protections do not turn it into a public multi-user service. Place any remote access behind an appropriate private or authenticated boundary.
+The gateway authenticates the entire workspace with one shared login. The backend and classifier bind only to loopback in that namespace. The backend validates request hosts, rejects browser mutations from other origins and serves a restrictive content security policy. Keep the gateway on a trusted private network. There are no individual accounts or permission tiers.
 
 ## Verification boundaries
 

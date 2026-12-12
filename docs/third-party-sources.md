@@ -1,8 +1,10 @@
-# Windows dependency sources and notices
+# Historical Windows dependency sources and notices
+
+This is an archived record for the retired native packages. See the [last Windows build tree](https://github.com/mgelsinger/castwell/tree/885342359ce39713c46ee366bfc18e4e02ed95bb) for those recipes and notices. The [current Docker setup](home.md) builds on the host.
 
 The 0.5.6 candidate reuses the exact controlled dependency binaries introduced in 0.5.5. The separate `Castwell-0.5.6-Dependency-Sources.zip` supplies their reviewed source archives, build recipes, exact PyAV version patch, checksums and supplemental notices, with the current source inventory. It accompanies the portable app, installer and separate Castwell application source ZIP. Users do not need to download the sources to run Castwell. The earlier 0.5.5 packages and source archive retain their original bytes.
 
-The [historical 0.5.5 inventory](third-party-sources.json) and [current source lock](../packaging/windows-sources.lock.json) distinguish source collection from public delivery and operating limits. A checksum verifies the recorded bytes; it does not independently certify legal clearance, security or ad-removal accuracy. Castwell remains AGPL-3.0-only. Dependencies retain their own terms.
+The [historical 0.5.5 inventory](third-party-sources.json) and [Windows source lock](https://github.com/mgelsinger/castwell/blob/885342359ce39713c46ee366bfc18e4e02ed95bb/packaging/windows-sources.lock.json) distinguish source collection from public delivery and operating limits. A checksum verifies the recorded bytes. It does not independently certify legal clearance, security or ad-removal accuracy. Castwell remains AGPL-3.0-only. Dependencies retain their own terms.
 
 ## What the new media build contains
 

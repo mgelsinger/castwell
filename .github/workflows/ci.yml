@@ -12,14 +12,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Validate home and loopback deployments without starting services
+      - name: Validate the authenticated Docker deployment without starting services
         env:
           CASTWELL_HOME_IP: "127.0.0.1"
           CASTWELL_LOGIN_FILE: "./test-login-placeholder"
         run: |
           docker compose --profile setup config --quiet
           docker compose -f compose.home.yaml --profile setup config --quiet
-          docker compose -f compose.local.yaml config --quiet
+          docker build --check .
 
   test:
     runs-on: ubuntu-latest

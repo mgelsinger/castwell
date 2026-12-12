@@ -96,15 +96,90 @@ def test_rebuild_remembers_explicit_model_locations(tmp_path, monkeypatch):
     gguf.touch()
     monkeypatch.setattr(home, "CONFIG", tmp_path / "server.json")
     monkeypatch.setattr(home, "ROOT_CA", tmp_path / "root.crt")
-    for function in ("check_engine", "private_directory", "check_https", "credentials"):
+    for name in ("LOGIN", "PASSWORD"):
+        monkeypatch.setattr(home, name, tmp_path / name)
+        (tmp_path / name).write_text("fixture")
+    for function in ("check_engine", "private_directory", "check_https", "credentials", "require_idle", "require_volumes"):
         monkeypatch.setattr(home, function, Mock())
     monkeypatch.setattr(home.ssl, "PEM_cert_to_DER_cert", Mock())
     runner = Mock(return_value=json.dumps({"services": {"gateway": {"image": "test-gateway"}}}))
     monkeypatch.setattr(home, "docker", runner)
     home.manage(Namespace(action="setup", ip="10.0.0.2", port=9000, gguf=gguf, whisper=whisper))
+    assert any(c.args[-1] == "prepare" for c in runner.call_args_list)
+    gguf.unlink()
     runner.reset_mock()
     home.manage(Namespace(action="setup", ip=None, port=None, gguf=None, whisper=None))
+    assert any(c.args[-1] == "verify" for c in runner.call_args_list)
+    assert not any(c.args[-1] == "prepare" for c in runner.call_args_list)
     env = runner.call_args.kwargs["env"]
     assert env["CASTWELL_WHISPER"] == whisper.resolve().as_posix()
     assert env["CASTWELL_GGUF"] == gguf.resolve().as_posix()
     assert (env["CASTWELL_HOME_IP"], env["CASTWELL_HOME_PORT"]) == ("10.0.0.2", "9000")
+
+
+@pytest.mark.parametrize("state", [
+    {"queue": {"total": 1}}, {"refresh_running": True}, {"transfers_active": 1},
+    {"status": "starting"}, {"queue": {}},
+])
+def test_maintenance_fails_closed_on_active_or_unknown_state(state):
+    current = {"status": "ok", "queue": {"total": 0}, "refresh_running": False, **state}
+    runner = Mock(side_effect=["container", json.dumps(current)])
+    with pytest.raises(RuntimeError):
+        home.require_idle(runner)
+    assert not any("down" in call.args for call in runner.call_args_list)
+
+
+def test_previous_home_version_without_transfer_counter_can_upgrade():
+    idle = {"status": "ok", "queue": {"total": 0}, "refresh_running": False}
+    home.require_idle(Mock(side_effect=["container", json.dumps(idle)]))
+
+
+def test_no_silent_volume_replacement(monkeypatch):
+    monkeypatch.setattr(home, "docker", Mock(return_value="castwell-home_weights\ncastwell-home_certificates\n"))
+    with pytest.raises(RuntimeError, match="castwell-home_library"):
+        home.require_volumes("library", "certificates", "weights")
+
+
+@pytest.mark.parametrize("volume", ["library", "certificates"])
+def test_fresh_setup_wont_take_over_existing_storage(monkeypatch, tmp_path, volume):
+    for name in ("CONFIG", "LOGIN", "PASSWORD"):
+        monkeypatch.setattr(home, name, tmp_path / name)
+    monkeypatch.setattr(home, "check_engine", Mock())
+    runner = Mock(return_value=f"castwell-home_{volume}\n")
+    monkeypatch.setattr(home, "docker", runner)
+    download = Mock()
+    monkeypatch.setattr(home, "ensure_models", download)
+    args = Namespace(action="setup", ip=None, port=None, gguf=None, whisper=None, download_models=True)
+    with pytest.raises(RuntimeError, match="existing Castwell storage"):
+        home.manage(args)
+    download.assert_not_called()
+    runner.assert_called_once_with("volume", "ls", "--format", "{{.Name}}", capture=True)
+    for name in ("LOGIN", "PASSWORD"):
+        (tmp_path / name).write_text("fixture")
+    home.check_first_setup()
+
+
+def test_fresh_setup_can_reuse_just_the_models(monkeypatch, tmp_path):
+    monkeypatch.setattr(home, "LOGIN", tmp_path / "missing")
+    monkeypatch.setattr(home, "docker", Mock(return_value="castwell-home_weights\n"))
+    home.check_first_setup()
+
+
+def test_no_silent_trust_replacement(monkeypatch, tmp_path):
+    monkeypatch.setattr(home, "ROOT_CA", tmp_path / "existing.crt")
+    monkeypatch.setattr(home.ssl, "PEM_cert_to_DER_cert", lambda value: value.encode())
+    home.verify_certificate("old cert")
+    with pytest.raises(RuntimeError, match="changed"):
+        home.verify_certificate("different cert")
+    assert home.ROOT_CA.read_text() == "old cert"
+
+
+def test_download_flag_requires_setup(monkeypatch, tmp_path):
+    config = tmp_path / "server.json"
+    config.write_text('{"ip": "127.0.0.1", "port": 8843}')
+    monkeypatch.setattr(home, "CONFIG", config)
+    download = Mock()
+    monkeypatch.setattr(home, "ensure_models", download)
+    with pytest.raises(ValueError, match="only used during setup"):
+        home.manage(Namespace(action="start", ip=None, port=None, gguf=None, whisper=None, download_models=True))
+    download.assert_not_called()

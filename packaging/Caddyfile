@@ -11,6 +11,12 @@
 
 https://{$HOME_IP}:8843 {
 	tls internal
+	header {
+		?Cache-Control "private, no-store"
+		Referrer-Policy "same-origin"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+	}
 	basic_auth {
 		import /run/secrets/login
 	}
