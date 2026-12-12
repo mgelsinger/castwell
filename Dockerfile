@@ -49,6 +49,10 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
 ENTRYPOINT ["python", "-m", "castwell"]
 CMD ["--host", "0.0.0.0", "--port", "8000"]
 
+# Explicit alternative for loopback users with their own classifier.
+FROM runtime AS local
+
+# The default image only serves loopback inside the HTTPS gateway's namespace.
 FROM runtime AS home
 USER root
 RUN --mount=type=bind,from=classifier,source=/,target=/release \
@@ -57,9 +61,7 @@ RUN --mount=type=bind,from=classifier,source=/,target=/release \
 # Offer this build's application source directly to authenticated users.
 RUN --mount=type=bind,target=/src cd /src \
     && python -m zipfile -c /app/castwell/static/castwell-source.zip \
-       castwell scripts packaging docs README.md LICENSE NOTICE pyproject.toml Dockerfile .dockerignore compose.home.yaml
+       castwell scripts packaging docs README.md LICENSE NOTICE pyproject.toml Dockerfile .dockerignore \
+       compose.yaml compose.local.yaml compose.home.yaml
 USER 10001:10001
 ENTRYPOINT ["python", "-m", "castwell.home"]
-
-# Keep the default build usable with an existing, separately managed provider.
-FROM runtime AS local

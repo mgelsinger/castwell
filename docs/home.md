@@ -1,4 +1,4 @@
-# Castwell at home
+# Castwell at home with Docker
 
 One NVIDIA PC runs Castwell, Whisper large-v3 and Qwen3.8-27B. Other devices use a browser on your home network. Everyone with the login can access the entire workspace, including uploads, private subscriptions, settings, downloads and edits. Share the login only with people you trust with all of that data.
 
@@ -33,19 +33,31 @@ Keep Docker running and the PC awake. The phone can leave the site after a job q
 
 Use **Remove ads** for proposals or **Keep original** per podcast. Listen before approving, including any transcript coverage warnings. Fast mode always needs review. Network playback, CUDA operation and a successful export do not establish episode accuracy or a particular processing speed.
 
+## Check performance
+
+Run `python scripts/home.py status` while idle or during a job. It reports Linux memory, visible CPU threads, container CPU and memory limits, classifier state and NVIDIA board usage. The check does not wake either model. A sleeping classifier is normal between jobs and during speech recognition. Free video memory includes the effect of other applications on the PC.
+
+The default project requests all GPUs with no container CPU quota or memory limit. Castwell uses CUDA0 for inference, one episode at a time. Keep the main GPU free for processing. FFmpeg and other audio and file tasks use the host CPU. On Windows the Linux memory figure is the shared WSL pool, so it can be smaller than installed RAM. Check free space on the drive holding Docker Desktop's data disk as well as the drive containing your project.
+
 ## Manage and recover
 
-Run these commands from the project root. Let jobs, exports and feed refresh finish before stopping, rebuilding or rotating credentials.
+Run these commands from the project root. The helper selects `compose.yaml` and supplies the saved private address and login file. Bare `docker compose up` requires those values and will fail if they are missing. The helper ignores local Compose overrides and dotenv files. Let jobs, exports and feed refresh finish before stopping, rebuilding or rotating credentials.
 
 | Command | Effect |
 | --- | --- |
-| `python scripts/home.py status` | Show containers and verify HTTPS with and without the login |
+| `python scripts/home.py status` | Check containers, HTTPS, login protection and available hardware |
 | `python scripts/home.py stop` | Take the site down and keep all volumes |
 | `python scripts/home.py start` | Start the existing image without rebuilding or downloading weights |
 | `python scripts/home.py rotate` | Generate a new password and recreate the services |
+| `python scripts/home.py setup` | Rebuild from updated source and check model files using the saved settings |
 | `python scripts/home.py setup --ip 192.168.1.25` | Rebuild, verify local models and update the saved address |
 | `docker logs castwell-home-castwell-1 --tail 40` | Inspect recent startup, CUDA and offload messages |
 
 The separate project uses `castwell-home_library` for SQLite and recordings, `castwell-home_weights` for verified model copies, and `castwell-home_certificates` for the private CA and site certificates. Back up the stopped library volume, protect the certificate backup like a private key and keep the login directory private. Never use volume removal as an update procedure. Existing desktop data and other Docker projects are separate. Never run two servers against a single library. The home service restarts with Docker unless explicitly stopped.
 
-If the site works on the PC only, check the address, guest Wi-Fi isolation and inbound firewall policy for that PC and TCP port on the home subnet. If authentication fails, check the saved password or rotate it. If startup fails during model loading, free GPU memory and check Docker GPU access and the driver. The server verifies all model hashes, CUDA float16 execution, GPU speech activity detection and full GPU layer offload before opening the application. The normal `compose.yaml` remains a separate loopback-only installation without the managed classifier or login.
+If the site works on the PC only, check the address, guest Wi-Fi isolation and inbound firewall policy for that PC and TCP port on the home subnet. If authentication fails, check the saved password or rotate it. If startup fails during model loading, free GPU memory and check Docker GPU access and the driver. The server verifies all model hashes, CUDA float16 execution, GPU speech activity detection and full GPU layer offload before opening the application.
+
+### Upgrading from an earlier Docker setup
+
+- Existing home installations can run `python scripts/home.py setup` to rebuild in place. If your earlier setup used custom paths, pass them once more with `--gguf` and `--whisper`. The helper now remembers those paths. The previous `compose.home.yaml` filename still points to the same project.
+- For the original loopback-only deployment use `docker compose -f compose.local.yaml up --build -d` in the original directory. Retain any previous project name (`-p`) and explicitly include any custom override files. This keeps the original volumes and requires a separately managed classifier. To build just that image, use `docker build --target local -t castwell:local .`. Switching to the shared home server creates a separate library.

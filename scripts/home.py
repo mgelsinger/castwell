@@ -90,6 +90,17 @@ def check_https(ip, port):
     print(f"Home certificate  {ROOT_CA}\nCertificate SHA256  {hashlib.sha256(der).hexdigest()}")
 
 
+def check_engine():
+    # A named context takes precedence over DOCKER_HOST in the Docker CLI.
+    context = os.environ.get("DOCKER_CONTEXT")
+    endpoint = os.environ.get("DOCKER_HOST")
+    if context or not endpoint:
+        endpoint = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}",
+                          *([context] if context else []), capture=True).strip()
+    if not endpoint.startswith(("npipe://", "unix://")):
+        raise ValueError("Select a local Docker engine before running home setup.")
+
+
 def manage(args):
     settings = json.loads(CONFIG.read_text(encoding="utf-8")) if CONFIG.is_file() else {}
     ip = address(args.ip or settings.get("ip", "127.0.0.1"))
@@ -100,21 +111,23 @@ def manage(args):
         raise ValueError("Run setup first.")
     if args.action != "setup" and (args.ip or args.port or args.gguf or args.whisper):
         raise ValueError("Network and model options are only used during setup.")
+    gguf = args.gguf or Path(settings.get("gguf", GGUF))
+    whisper = args.whisper or Path(settings.get("whisper", WHISPER))
     if args.action == "setup":
         files = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.json"]
-        for file in [args.gguf or GGUF] + [(args.whisper or WHISPER) / name for name in files]:
+        for file in [gguf] + [whisper / name for name in files]:
             if not file.is_file() or file.is_symlink():
                 raise ValueError(f"Setup needs a regular local file at {file}. See docs/home.md for model preparation.")
-    endpoint = os.environ.get("DOCKER_HOST") or docker("context", "inspect", "--format",
-                                                       "{{.Endpoints.docker.Host}}", capture=True).strip()
-    if not endpoint.startswith(("npipe://", "unix://")):
-        raise ValueError("Select a local Docker engine before running home setup.")
+    check_engine()
+    # Ignore settings belonging to a separate local Compose installation.
     env = dict(os.environ, CASTWELL_HOME_IP=ip, CASTWELL_HOME_PORT=str(port),
-               CASTWELL_LOGIN_FILE=LOGIN.as_posix(), CASTWELL_GGUF=(args.gguf or GGUF).resolve().as_posix(),
-               CASTWELL_WHISPER=(args.whisper or WHISPER).resolve().as_posix())
+               CASTWELL_LOGIN_FILE=LOGIN.as_posix(), CASTWELL_GGUF=gguf.resolve().as_posix(),
+               CASTWELL_WHISPER=whisper.resolve().as_posix(), COMPOSE_DISABLE_ENV_FILE="1")
+    for key in ("COMPOSE_ENV_FILES", "COMPOSE_PROFILES", "COMPOSE_REMOVE_ORPHANS"):
+        env.pop(key, None)
 
     def compose(*cmd, capture=False):
-        return docker("compose", "-p", "castwell-home", "-f", "compose.home.yaml", *cmd, env=env, capture=capture)
+        return docker("compose", "-p", "castwell-home", "-f", "compose.yaml", *cmd, env=env, capture=capture)
 
     if args.action == "stop":
         compose("down")
@@ -122,12 +135,14 @@ def manage(args):
     if args.action == "status":
         compose("ps")
         check_https(ip, port)
+        compose("exec", "-T", "castwell", "python", "-m", "castwell.home_resources")
         return
     private_directory()
     if args.action == "setup":
         compose("build", "castwell")
         compose("run", "--rm", "--no-deps", "prepare")
-        CONFIG.write_text(json.dumps({"ip": ip, "port": port}) + "\n", encoding="utf-8")
+        CONFIG.write_text(json.dumps({"ip": ip, "port": port, "gguf": str(gguf.absolute()),
+                                      "whisper": str(whisper.absolute())}) + "\n", encoding="utf-8")
     image = json.loads(compose("config", "--format", "json", capture=True))["services"]["gateway"]["image"]
     credentials(image, rotate=args.action == "rotate")
     if args.action in {"setup", "rotate"}:

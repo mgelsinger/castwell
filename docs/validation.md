@@ -2,6 +2,10 @@
 
 These checks establish working application flows; they do not establish universal advertisement detection.
 
+## December 12 Docker home server
+
+The [full CUDA comparison and network checks](evaluations/2026-12-12-home-docker.md) cover the default deployment, authenticated home access and a 79:55 episode processed in 6:06.43 including preview rendering. The Windows packages have a [separate validation record](evaluations/2026-10-31-windows-promo-candidate.md).
+
 ## October 14 rebuilt Windows 0.5.4 distributions
 
 Both artifacts were built from clean commit `9679023372d0c2752bfde3818fbe1066271167c3`, with the current two-pass fast policy, manual review, boundary-listening controls and project terms. The exact source revision is retained in both build manifests and the matching project source ZIP. The [package validation record](evaluations/2026-10-14-windows-tolerance-candidate.json) records hashes, request counts, checks and limitations. Subsequent documentation changes do not change that packaged source identity.

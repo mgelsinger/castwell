@@ -8,6 +8,19 @@ permissions:
   contents: read
 
 jobs:
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate home and loopback deployments without starting services
+        env:
+          CASTWELL_HOME_IP: "127.0.0.1"
+          CASTWELL_LOGIN_FILE: "./test-login-placeholder"
+        run: |
+          docker compose --profile setup config --quiet
+          docker compose -f compose.home.yaml --profile setup config --quiet
+          docker compose -f compose.local.yaml config --quiet
+
   test:
     runs-on: ubuntu-latest
     strategy:

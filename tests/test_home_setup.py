@@ -45,9 +45,66 @@ def test_refuse_remote_engine_before_using_files(tmp_path, monkeypatch):
     config = tmp_path / "server.json"
     config.write_text(json.dumps({"ip": "192.168.1.25", "port": 8843}))
     monkeypatch.setattr(home, "CONFIG", config)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
     monkeypatch.setenv("DOCKER_HOST", "tcp://example.invalid:2375")
     runner = Mock()
     monkeypatch.setattr(home, "docker", runner)
     with pytest.raises(ValueError, match="local Docker"):
         home.manage(Namespace(action="start", ip=None, port=None, gguf=None, whisper=None))
     runner.assert_not_called()
+
+
+def test_named_docker_context_cannot_hide_remote_engine(monkeypatch):
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    monkeypatch.setenv("DOCKER_CONTEXT", "other")
+    runner = Mock(return_value="ssh://remote.invalid")
+    monkeypatch.setattr(home, "docker", runner)
+    with pytest.raises(ValueError, match="local Docker"):
+        home.check_engine()
+    assert runner.call_args.args[-1] == "other"
+
+
+def test_status_uses_home_project_in_isolation(tmp_path, monkeypatch):
+    config = tmp_path / "server.json"
+    config.write_text(json.dumps({"ip": "192.168.1.25", "port": 8843}))
+    monkeypatch.setattr(home, "CONFIG", config)
+    monkeypatch.setattr(home, "check_engine", Mock())
+    monkeypatch.setenv("COMPOSE_PROFILES", "setup")
+    monkeypatch.setenv("COMPOSE_ENV_FILES", "local.env")
+    monkeypatch.setenv("COMPOSE_REMOVE_ORPHANS", "1")
+    runner = Mock()
+    monkeypatch.setattr(home, "docker", runner)
+    https = Mock()
+    monkeypatch.setattr(home, "check_https", https)
+    home.manage(Namespace(action="status", ip=None, port=None, gguf=None, whisper=None))
+    https.assert_called_once_with("192.168.1.25", 8843)
+    assert runner.call_count == 2
+    for call in runner.call_args_list:
+        assert call.args[:5] == ("compose", "-p", "castwell-home", "-f", "compose.yaml")
+        env = call.kwargs["env"]
+        assert env["COMPOSE_DISABLE_ENV_FILE"] == "1"
+        assert not {"COMPOSE_ENV_FILES", "COMPOSE_PROFILES", "COMPOSE_REMOVE_ORPHANS"} & env.keys()
+    assert runner.call_args.args[5:] == ("exec", "-T", "castwell", "python", "-m", "castwell.home_resources")
+
+
+def test_rebuild_remembers_explicit_model_locations(tmp_path, monkeypatch):
+    whisper = tmp_path / "custom speech files"
+    whisper.mkdir()
+    for name in ("config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.json"):
+        (whisper / name).touch()
+    gguf = tmp_path / "classifier.gguf"
+    gguf.touch()
+    monkeypatch.setattr(home, "CONFIG", tmp_path / "server.json")
+    monkeypatch.setattr(home, "ROOT_CA", tmp_path / "root.crt")
+    for function in ("check_engine", "private_directory", "check_https", "credentials"):
+        monkeypatch.setattr(home, function, Mock())
+    monkeypatch.setattr(home.ssl, "PEM_cert_to_DER_cert", Mock())
+    runner = Mock(return_value=json.dumps({"services": {"gateway": {"image": "test-gateway"}}}))
+    monkeypatch.setattr(home, "docker", runner)
+    home.manage(Namespace(action="setup", ip="10.0.0.2", port=9000, gguf=gguf, whisper=whisper))
+    runner.reset_mock()
+    home.manage(Namespace(action="setup", ip=None, port=None, gguf=None, whisper=None))
+    env = runner.call_args.kwargs["env"]
+    assert env["CASTWELL_WHISPER"] == whisper.resolve().as_posix()
+    assert env["CASTWELL_GGUF"] == gguf.resolve().as_posix()
+    assert (env["CASTWELL_HOME_IP"], env["CASTWELL_HOME_PORT"]) == ("10.0.0.2", "9000")

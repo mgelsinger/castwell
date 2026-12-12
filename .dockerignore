@@ -5,6 +5,8 @@
 !README.md
 !LICENSE
 !NOTICE
+!compose.yaml
+!compose.local.yaml
 !compose.home.yaml
 !packaging/
 packaging/**

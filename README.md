@@ -1,22 +1,32 @@
 # Castwell
 
-**CUDA podcast preparation, batch ad removal, and cuts you control.**
+**Prepare podcasts on one NVIDIA PC. Listen and review cuts on your phone, tablet or laptop.**
 
-Prepare batches of podcast episodes on NVIDIA CUDA, identify real promotional reads, preserve unpaid jokes and program speech, and export copies with your approved cuts. Choose **Remove ads** or **Keep original** for each podcast. Originals stay available, and every cut can be reviewed or restored. Reliable unattended ad removal remains the release goal; the current candidate requires review.
+Run [Castwell at home](docs/home.md) with Docker. Queue episodes in batches and choose **Remove ads** or **Keep original** per podcast. The PC runs Whisper and Qwen locally on CUDA. Originals stay available. **Review and approve the suggested cuts before exporting.**
 
-**Removal scope in 0.5.6:** remove real sponsor/product reads and standalone promos for other podcasts, including free ones. Keep fake ads, unpaid parody and jokes that are part of the show, ordinary editorial speech and current-show navigation. Brief topical recommendations woven into the conversation stay, including invitations to check a related episode. Humor inside a real promotion does not make it a fake ad. This supersedes the earlier sponsor/product-only policy; the frozen 0.5.5 packages and earlier measurements retain that older scope.
+The detector targets real sponsor and product reads, including humorous ones, and standalone promos for other podcasts. The goal is to preserve unpaid parody, jokes, show navigation and short recommendations woven into conversation.
 
-**License:** [GNU AGPLv3 only](LICENSE). Everyone, including companies, may use Castwell under its terms. Covered distributed derivatives must retain the license, and users of modified network versions must be offered the corresponding source. See [licensing](#licensing) for the scope.
+[Get started](#start-listening) | [Home setup](docs/home.md) | [Windows](docs/windows.md) | [Watch the tour](#see-it-in-action) | [Operations](docs/production.md) | [Ad-read evaluation](docs/ad-read-evaluation.md) | [Development](#development) | [AGPLv3 only](#licensing)
 
-[Get started](#start-listening) | [Watch the tour](#see-it-in-action) | [Production operation](docs/production.md) | [Docker](#docker) | [Local AI](#run-the-classifier-locally) | [Ad-read evaluation](docs/ad-read-evaluation.md) | [Configuration](#configuration-and-backups) | [Development](#development)
+## Start listening
 
-**Current Windows candidate: 0.5.6.** Both the portable app and full installer passed actual CUDA speech transcription, native launch/shutdown, batch/export, portable relocation, and installation/uninstallation checks. Matching application and dependency source archives and checksums are complete. These unsigned packages are available locally, not yet on GitHub Releases; speech and classifier weights are separate. See the [package results](docs/evaluations/2026-10-31-windows-promo-candidate.md) and [Windows guide](docs/windows.md).
+### Docker
 
-**Five-minute target:** the current fast v10 policy processed a 79:55 episode in **6:25.73**, equivalent to **4:49.60 per audio hour**, on an RTX 3090 Ti. This includes fresh CUDA transcription, both classifier passes, waveform/database preparation, rendering and cleanup. Downloads and diagnostic preflight checks are excluded. The [results matrix](docs/evaluations/2026-10-31-current-policy-cuda.md) retains the earlier v9 runs and explicitly marks the v10 July rerun as deferred by the owner. The packaged 27B classifier and speech/classifier handoff still need their own check when GPU memory is available.
+The default `compose.yaml` provides one shared library behind a password-protected HTTPS gateway. Only the host needs Python 3.10+, Docker Compose 2.30+ and NVIDIA GPU support. This starts a separate library and leaves existing desktop and local-only Docker data in place.
 
-**Accuracy still requires review.** The current August result preserves the full annotated rutabaga sketch and a contextual sister-show recommendation. Compared with v9, it also leaves a 1.62-second ad ending by transcript timing. The owner accepted small remnants as a tradeoff for preserving the show, but the complete audible residual-ad total has not been measured. The [listening record](docs/evaluations/2026-10-31-listening-corrections.md) documents the accepted July v9 transitions; it does not establish v10 July equivalence. Fast mode retains both review passes and always requires saved manual approval.
+1. [Prepare the host and models](docs/home.md#prepare-the-pc-once). If the pinned Whisper large-v3 and Qwen3.8-27B files are already in the project's standard cache, skip the downloads. Otherwise follow the download and path instructions there.
+2. From the project root, run the setup helper with the host's own private IPv4 address. For the standard cache, use the commands below.
 
-Historical packages and results remain unchanged: [0.5.5 source and package validation](docs/evaluations/2026-10-15-windows-source-candidate.md), [earlier timing comparison](docs/evaluations/2026-10-14-tolerance-comparison.md), and the [published 0.5.1 detector's 106-minute run](docs/evaluations/2026-10-11-full-stdwytk-cuda.html). The older downloads do not contain the current fast workflow. See the [release plan](docs/ad-removal-production-plan.md) for remaining validation.
+   ```bash
+   python scripts/home.py setup --ip 192.168.1.25
+   python scripts/home.py status
+   ```
+
+3. [Verify and install the home certificate](docs/home.md#connect-a-phone-tablet-or-computer) on each trusted device. Open the printed HTTPS address and sign in as `castwell` with the generated password. Anyone with the login can access the entire library, including private recordings, subscriptions and settings.
+
+Keep Docker running and the host awake. Keep the HTTPS port (8843 by default) private to your home network. [Prepare your first episode](#your-first-episode), pause before switching devices, then reopen the episode after the library refreshes.
+
+For use on just one computer, see the [Windows installer and portable app](#windows-desktop-package), [local-only Docker](#local-only-docker) or [source setup](#run-from-source).
 
 ![Castwell suite with a featured episode, podcast shelves, and continue listening in a synthetic demo library](docs/images/suite-desktop.png)
 
@@ -27,7 +37,7 @@ Historical packages and results remain unchanged: [0.5.5 source and package vali
 - **Find the moment.** Create local Whisper transcripts, search the text, and jump straight to a timestamp. Keep listening with the mini player while you browse.
 - **Review every cut.** Inspect suggested advertisements on the waveform, adjust their boundaries, and export the selections you approve. Originals and recent cut revisions stay available.
 - **Bring your episodes.** Subscribe by RSS, import OPML, or upload recordings. Filter shows and the review queue, save favorites, and resume playback.
-- **Keep your options open.** Use local rules, run an optional local AI classifier, or connect an OpenAI-compatible service. Download audio and transcripts, or use Library RSS in a reachable podcast player.
+- **Download audio and transcripts.** Library RSS also works with players that trust the home certificate and support authentication for both the feed and audio.
 
 ## See it in action
 
@@ -61,11 +71,11 @@ Open an episode to review its transcript, compare original and cleaned playback,
 
 *The suite screenshots show the running application with a temporary synthetic library, generated tone audio, and manually seeded listening and cut states. No speech or advertisement model was used to make them. The older gallery screenshot, ad-review screenshot, GIF, and video also use synthetic demo data and depict the earlier layout. These media demonstrate the interface, not detection accuracy. See [validation results](docs/validation.md) for the checks performed and their limitations.*
 
-## Start listening
+## Other installation options
 
 ### Windows desktop package
 
-The **0.5.6 portable and installer candidates are built and locally checked, but not published to GitHub Releases**. Their [results matrix](docs/evaluations/2026-10-31-windows-promo-candidate.md) separates completed package checks from the deferred large-classifier test and remaining accuracy validation. Follow the [candidate pull request](https://github.com/mgelsinger/castwell/pull/1) for source changes. The [existing releases](https://github.com/mgelsinger/castwell/releases) contain the older 0.5.1 detector. The installer creates a current-user Start menu shortcut. For the portable version, extract the entire archive and open `Castwell\Castwell.exe`.
+The **0.5.6 Windows candidates** passed CUDA speech, launch, batch and export checks, plus portable relocation and install/uninstall checks. The [package report](docs/evaluations/2026-10-31-windows-promo-candidate.md) lists the matching source archives, checksums and deferred 27B classifier and GPU handoff tests. These builds remain unpublished. The [existing releases](https://github.com/mgelsinger/castwell/releases) contain the older 0.5.1 detector. The installer creates a current-user Start menu shortcut. For the portable version, extract the entire archive and open `Castwell\Castwell.exe`.
 
 The packages include Python, FFmpeg, Whisper's engine, and CUDA llama.cpp. They require a supported NVIDIA GPU and compatible driver, check CUDA and float16 support before starting, and do not fall back to CPU inference. Choose the data folder and optional local GGUF classifier in the launcher, then select **Start**. Speech and classifier weights are separate. Prepare a free speech model explicitly in Settings. The pinned Qwen3.8 model automatically selects its reviewed bounded reasoning profile; other GGUF files use a generic local profile. Keep manual cut review enabled.
 
@@ -97,16 +107,16 @@ Maintainers can prepare the pinned Windows dependencies with `python scripts/fet
 
 A fresh checkout includes the application code. Speech models, classifier weights, and your podcast library are prepared or downloaded on your device; they are not included in GitHub.
 
-Open **http://127.0.0.1:8000**. Castwell is a single-user application with no login; its default address is accessible only from the local machine. Keep the service on a trusted machine or behind authenticated private access. `python -m castwell --help` lists the host, port, storage, and speech-model options.
+Open **http://127.0.0.1:8000**. The source server has no built-in login. Keep it on loopback and use the [home setup](docs/home.md) for other devices. `python -m castwell --help` lists the host, port, storage, and speech-model options.
 
 On an already configured Windows installation, `./scripts/start_suite.ps1 -ReviewedProfile` starts the verified local classifier and Castwell together, checks the installed speech model and library, and writes a readiness report. Use `./scripts/stop_suite.ps1` to stop its recorded services while idle. The [production guide](docs/production.md) explains installation checks, custom paths, backups, recovery, and the full-podcast acceptance test.
 
 The current source also supports `./scripts/start_suite.ps1 -FastProfile` for experimental whole-episode review. This explicit flag selects the pinned CUDA profile, enables manual approval, and saves speech batch size 8, overriding those two saved preferences. Saved or explicitly chosen speech models remain respected. The [fast profile instructions](docs/production.md#start-the-suite-on-windows) explain the limits; selecting it does not establish production accuracy.
 
-For a private deployment using another hostname, set `CASTWELL_ALLOWED_HOSTS=castwell.lan,192.168.1.25` to the exact hostnames or IP addresses clients will use. Loopback hosts are always allowed; other request hosts are rejected unless listed. Wildcards are not supported. This setting works alongside the listen address or reverse proxy and does not add authentication.
+## Your first episode
 
 1. **Add a podcast or upload audio.** Use an RSS feed, import subscriptions from OPML, or upload MP3, WAV, M4A, MP4, FLAC, OGG, Opus, or AAC recordings up to 2 GB. Identical uploads are deduplicated.
-2. **Prepare the speech model.** In Settings & models, choose a Whisper model, save settings, and select **Download model**. The default source model is `base`; speech inference uses CUDA float16, and speech activity detection uses GPU ONNX Runtime with CPU fallback disabled. Environment check reports whether its files are available.
+2. **Check the speech model.** Home setup prepares Whisper large-v3. In a desktop or local-only installation, choose a Whisper model in Settings & models, save settings and select **Download model**.
 3. **Choose each podcast's ad preference and prepare episodes.** **Keep original** downloads and transcribes without detecting ads. **Remove ads** makes a waveform and transcript, then proposes ad cuts for review. Use an episode, selected batch, or whole podcast. Review is enabled by default; only selections you approve are exported. **Download originals** prepares audio without transcription or detection.
 4. **Review and listen.** Open Ad review and use **Hear start / Hear end** for short original-audio previews around each boundary. Previews stop automatically and preserve your episode position. Adjust timestamps, or stop the preview and use **Mark start / Mark end** during normal playback. Select the cuts you want, then export cleaned audio. An empty cut list does not prove an episode is ad-free.
 
@@ -127,7 +137,7 @@ Episode tools provide:
 - Editable ad decisions and the last 30 cut revisions per episode. Restoring a revision requires exporting again to apply it to audio.
 - A JSON decision export containing the transcript, original timestamps, and cut decisions.
 - A batch ZIP containing the requested audio versions and `report.json`, including omitted or unavailable items. Preferred exports use each show's ad preference. Audio is snapshotted on disk, with a combined 10 GiB audio and transcript payload limit and two concurrent archives; choose smaller selections for large libraries.
-- **Library RSS**, at `/api/export/feed`, for prepared episodes. It follows each show's preference, using originals for keep shows and cleaned copies or completed no-cut analyses for remove shows; archived episodes are excluded. Audio links point to this Castwell server, so the player reading the feed must be able to reach it.
+- **Library RSS** at `/api/export/feed` follows each show's preference and excludes archived episodes. For home use, the player must trust the certificate and authenticate both feed and media requests. Keep the password out of URLs.
 
 Changing cuts or importing a replacement transcript invalidates the previous cleaned export. Downloads and rendered audio are published atomically. Jobs run one at a time, expose progress, and can be cancelled; cancellation retains completed work. Retrying reuses downloaded audio and valid transcripts, including an explicitly reviewed empty set of cuts. A fresh detection must be requested explicitly to replace prior decisions. **Regenerate transcript** runs speech recognition again while preserving reviewed cuts unless you also request new detection. After a restart, interrupted jobs are marked for retry.
 
@@ -135,7 +145,11 @@ Batch results identify each queued, skipped, updated, or failed item. A show pre
 
 ## Advertisement detection
 
-Two detection methods are available:
+**The home server uses the fast two-pass CUDA detector with mandatory review.** It manages both models locally. No hosted provider or API key is needed. The source setup and local-only Docker also support the options below.
+
+In the [full Docker test](docs/evaluations/2026-12-12-home-docker.md), an RTX 3090 Ti processed a 79:55 episode in **5:14 to review and 6:06 including a preview render**, equivalent to 4:35 per audio hour. The [Windows source run](docs/evaluations/2026-10-31-current-policy-cuda.md) measured 4:50 per hour with different startup conditions. Both preserved the annotated rutabaga parody and contextual recommendation. Seven transcript gaps still need review. Complete audible residuals remain unmeasured.
+
+The [July listening checks](docs/evaluations/2026-10-31-listening-corrections.md) covered v9. The July v10 rerun was deferred. See the [release plan](docs/ad-removal-production-plan.md) for remaining validation, [0.5.5 package evidence](docs/evaluations/2026-10-15-windows-source-candidate.md) for the former sponsor-only scope and [earlier results](docs/evaluations/2026-10-11-full-stdwytk-cuda.html) for the 0.5.1 detector.
 
 | Method | Behavior |
 | --- | --- |
@@ -189,7 +203,7 @@ Keep that terminal running. In Castwell Settings, save these values and use **Te
 
 The helper listens only on `127.0.0.1` and needs no API key. `--port`, `--threads`, and `--context` adjust the server; the default context is 8192 tokens. Use `python scripts/local_ai.py --help` for options. To use an existing Qwen-compatible GGUF file instead, run `python scripts/local_ai.py --model /path/to/model.gguf`; for a split model, point to its first shard and keep the other shard beside it. Checksum verification is automatic for the pinned `--download` models; verify the provenance of a custom file yourself.
 
-The helper is intended for a native installation. Docker's `127.0.0.1` is the container itself; a container must use an AI endpoint reachable from its own network. The default Docker image does not compile or run the optional classifier.
+This helper is for native installations. Home Docker starts its own local llama.cpp service. Local-only Docker needs a separately managed endpoint reachable from the container to use contextual AI.
 
 For the complete pinned Windows setup, app launcher, and the separate free **Kev** typed-decision experiment, see [local model setup](docs/local-models.md). Kev is a Jev-like local model, not a local release of TypeSafe Jev. It is available in the evaluation CLI; it does not replace the main detector automatically.
 
@@ -209,7 +223,7 @@ For a hosted service, use its HTTPS API base URL and model name. Supply `CASTWEL
 
 ## Transcripts and speech models
 
-Transcription uses **faster-whisper**, with NVIDIA CUDA float16 inference and word timestamps. Neural speech activity detection uses the CUDA ONNX provider with CPU fallback disabled. `base` is the default multilingual model; larger models trade additional time and memory for potentially better recognition. Select a language code such as `en`, or leave it blank for automatic detection. Model preparation is explicit in Settings; the first processing run can also download missing weights.
+Transcription uses **faster-whisper** with NVIDIA CUDA float16 inference and word timestamps. Speech activity detection uses the CUDA ONNX provider with CPU fallback disabled. Home uses `large-v3`. The plain source server defaults to `base` and can download missing weights during processing. Select a language code such as `en`, or leave it blank for automatic detection.
 
 The source transcription extra includes `onnxruntime-gpu==1.23.2`. Upstream faster-whisper also declares the CPU ONNX package, and both distributions share an import namespace. After installing the extra, remove both ONNX distributions and force-reinstall the GPU package as shown above; perform that step last after dependency changes. CUDA 12 and cuDNN 9 libraries must be available to CTranslate2 and GPU ONNX Runtime.
 
@@ -231,50 +245,39 @@ You can import a timestamped transcript instead of transcribing. JSON must conta
 
 The downloaded recording's measured duration takes precedence over an RSS estimate. An imported transcript extending beyond the real audio fails validation. Transcript imports clear current analysis; process the episode again to detect ads. Earlier cut decisions remain in revision history when they existed.
 
-## Docker
+## Local-only Docker
 
-### Use one GPU PC from your home devices
-
-The [home server](docs/home.md) runs Whisper large-v3 and the local Qwen3.8 classifier on one NVIDIA PC. Phones, tablets and laptops share one password-protected HTTPS site, queue, playback history and set of edits. This is a separate, initially empty library. It uses the same fast two-pass policy and requires manual review. The browser needs no GPU. Start with the [model and certificate setup](docs/home.md), then run the following with your PC's own private IPv4 address.
+For the previous loopback-only setup, use `compose.local.yaml` explicitly. This starts a separate server without login or a managed classifier. The image includes CUDA 12, cuDNN 9, FFmpeg and GPU speech dependencies. Keep it bound to the host's loopback interface.
 
 ```bash
-python scripts/home.py setup --ip 192.168.1.25
-python scripts/home.py status
+docker compose -f compose.local.yaml up --build -d
 ```
 
-Only the HTTPS gateway is published. The default home port is 8843. Keep the PC awake, Docker running and this port off the public internet. Pause before changing devices. Reopen the episode after the library refreshes to resume. Stale cut saves and history restores from the browser are rejected, preserving the local draft.
-
-### Local-only Docker
-
-The NVIDIA CUDA image includes CUDA 12, cuDNN 9, FFmpeg, and GPU speech dependencies. It requires an NVIDIA GPU, compatible host driver, Docker Compose with GPU support, and NVIDIA Container Toolkit on Linux. It runs as an unprivileged user and keeps recordings and speech models in separate volumes.
+Open **http://127.0.0.1:8000** and prepare the speech model from Settings. Use the same Compose file to view logs or stop the service.
 
 ```bash
-docker compose up --build -d
+docker compose -f compose.local.yaml logs -f castwell
+docker compose -f compose.local.yaml down
 ```
 
-Open **http://127.0.0.1:8000**. The Compose port is bound to the host's loopback interface. Prepare the speech model from Settings after the container starts. Logs and shutdown:
-
-```bash
-docker compose logs -f castwell
-docker compose down
-```
-
-Named volumes persist when the container is recreated. `docker compose down --volumes` deletes those volumes; avoid it if you want to retain your library. A bind mount must be writable by container UID/GID `10001`. The supplied Compose environment can pass classifier settings and an API key from your shell. Use a reachable endpoint for a classifier outside the container; the image includes GPU speech inference and does not start a classifier server.
+Named volumes persist across container recreation. Omit `--volumes` to retain your data. A bind mount must be writable by UID/GID `10001`. This Compose file can pass classifier settings and an API key from your shell.
 
 For a build behind a managed HTTPS proxy, Docker supports proxy build arguments and the Dockerfile accepts an optional trusted CA bundle as a BuildKit secret:
 
 ```bash
-docker build --build-arg HTTP_PROXY --build-arg HTTPS_PROXY \
+docker build --target local --build-arg HTTP_PROXY --build-arg HTTPS_PROXY \
   --build-arg http_proxy --build-arg https_proxy \
   --secret id=build_ca,src=/path/to/trusted-ca-bundle.pem -t castwell:local .
-docker compose up --no-build -d
+docker compose -f compose.local.yaml up --no-build -d
 ```
 
 The CA bundle is used only during package installation and is not stored in the image. Keep TLS and package-signature verification enabled. Container DNS and runtime proxy/trust settings must also match your network.
 
 ## Configuration and backups
 
-Settings are saved in SQLite. Nonempty environment overrides take precedence and are identified in the settings view; remove or change an override before editing that setting in the UI.
+For home Docker, use [server management and recovery](docs/home.md#manage-and-recover) to manage credentials, certificates and persistent volumes. The home profile fixes model and review settings. You can change language and speech batch size. The settings below describe source and local-only deployments.
+
+Settings are saved in SQLite. Nonempty environment overrides take precedence and appear in the settings view. Remove or change an override before editing that setting in the UI.
 
 The optional `ai_reasoning` preference is saved through Settings or `/api/settings`, defaults to `false`, and has no environment-variable override. It selects the bounded local Qwen3.5/3.8 request profile for the verified detector. Leave it off for a provider that does not support those request fields.
 
@@ -320,7 +323,7 @@ The local model must already be running at `http://127.0.0.1:8081/v1`. Omit `--b
 
 The [compact standardized comparison](docs/standardized-model-comparison-2026-10-08.md) compares Qwen3.5, Qwen3.8, Kev4B, Kev9B, official paid Jev and six combinations on eight shared cases. It separates missed ads, wrongly selected editorial speech, review workload and cost. Its official Jev run cost approximately one cent at documented rates. This is a focused diagnostic, not a production accuracy guarantee.
 
-The [follow-up policy pilot](docs/policy-pilot-2026-10-09.md) compares Qwen3.8 and official Jev on eight cases with fixed v8 and v9 instructions, including four new recording windows. The proposed revision caused a commercial-boundary regression and was withheld. Qwen3.8 with v8 and manual approval is the selected local setup; the pilot used 25 new paid requests costing approximately 2.3 cents.
+The [October 9 policy pilot](docs/policy-pilot-2026-10-09.md) compared Qwen3.8 and official Jev on eight cases with fixed v8 and v9 instructions, including four new recording windows. The proposed revision caused a commercial-boundary regression. That pilot retained v8 and used 25 paid requests costing approximately 2.3 cents.
 
 The [earlier local model comparison](docs/local-model-round2-2026-10-08.md) records the retained v8 recommendation, fresh recording results and rejected alternatives. The [historical readiness report](docs/readiness-2026-10-08.md) preserves the original four-show checks and their reference limitations. The [older Qwen 2.5 7B comparison](docs/evaluations/README.md) remains available as historical evidence. Neither synthetic success nor model confidence establishes that every ad will be removed without losing editorial speech.
 

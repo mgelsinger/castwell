@@ -1,10 +1,27 @@
 # Castwell production operation
 
-Castwell prepares podcast batches with a per-show Remove ads or Keep original choice, CUDA transcription, and reviewed audio exports. Its production boundary is a trusted computer with one server worker, durable local storage, and manual approval of ad cuts. The release checks below verify software and installation readiness. Accurate ad removal is a separate release requirement; library and installer checks cannot satisfy it.
+## Run Castwell on a home network
 
-**The current ad-removal classifier requires manual review and has not passed unattended production acceptance.** The [October 31 results](evaluations/2026-10-31-current-policy-cuda.md) measure fast v10 at 4:49.60 per audio hour on the tested August recording, including fresh CUDA transcription, both classifier passes and rendering. The owner deferred the July v10 rerun after a GPU-memory preflight block. Earlier v9 results remain separate; they do not establish current July equivalence.
+Use the [Docker home setup](home.md) for access from phones, tablets and computers. One NVIDIA PC runs the queue, Whisper large-v3 and Qwen3.8-27B. The default `compose.yaml` publishes only the authenticated HTTPS gateway. Everyone with the login can read and edit the entire library. Keep the port private to the trusted home network.
 
-The owner accepted both corrected July v9 transition excerpts and clarified that brief recommendations woven into editorial conversation should stay. Current source removes actual sponsor/product/affiliate offers, including embedded or humorous reads, and distinct podcast promos/network catalogue invitations. It preserves the contextual recommendation and full annotated rutabaga sketch in August. The additional 1.62-second retained ad ending is reported explicitly. The numerical five-residual-ad-seconds-per-hour target remains unverified by complete acoustic listening.
+Follow the [host and model instructions](home.md#prepare-the-pc-once) for a new installation. With the pinned models in the standard cache, run these commands from the project root using the PC's private IPv4 address.
+
+```bash
+python scripts/home.py setup --ip 192.168.1.25
+python scripts/home.py status
+```
+
+Setup verifies model files, starts the services and checks GPU readiness. The status command checks the HTTPS certificate and both anonymous rejection and authenticated access. [Verify the certificate on each device](home.md#connect-a-phone-tablet-or-computer) before entering the generated password. Test a real episode, including playback, seeking and export, from another device on the same network.
+
+Pause before switching devices. After the shared library refreshes, reopen the episode to resume. Simultaneous playback uses the latest saved position. If another device changes cuts, the browser rejects a stale save or revision restore. Copy your draft before reloading.
+
+For one computer, use the [Windows installer or portable app](windows.md), the Windows source launcher below, or `docker compose -f compose.local.yaml up --build -d`. The local-only Compose file keeps the earlier loopback deployment separate. It provides neither login nor a managed classifier. Keep the local-only and native services on loopback.
+
+## What has been validated
+
+**Ad removal requires manual review.** The [December 12 Docker check](evaluations/2026-12-12-home-docker.md) measured 4:35.11 per audio hour on the full August recording, including fresh CUDA transcription, both classifier passes and rendering. The [October 31 Windows source run](evaluations/2026-10-31-current-policy-cuda.md) measured 4:49.60 on the same recording under different startup conditions. The July v10 rerun was deferred after a GPU-memory preflight block. Earlier v9 results cannot establish July v10 equivalence.
+
+The owner accepted both corrected July v9 transition excerpts and clarified that brief recommendations woven into editorial conversation should stay. The detector targets sponsor, product and affiliate offers, including embedded or humorous reads, and standalone podcast promos and catalogue invitations. Both August runs preserved the contextual recommendation and full annotated rutabaga sketch. Docker proposed removing the 1.62-second ad ending that Windows retained. The five-residual-ad-seconds-per-hour target remains unverified by complete acoustic listening.
 
 Both **0.5.6 Windows packages** passed CUDA speech transcription, native launch/shutdown, batch/export, relocation and installation/uninstallation checks. The packaged large classifier and speech/classifier handoff still need validation when sufficient GPU memory is free. The [package report](evaluations/2026-10-31-windows-promo-candidate.md) records the exact binary source revision, matching source archives, checksums, completed checks and deferred work. The packages have not been published to GitHub Releases.
 
@@ -50,6 +67,8 @@ The stop command verifies recorded process IDs, creation times, and commands bef
 
 ## Run the installation check
 
+This checker covers the native loopback installation. For Docker home, use `python scripts/home.py status` and verify access from a second device as described above.
+
 Keep Castwell and the local classifier running with no queued episode jobs, feed refresh, or speech-model preparation. Use the same data directory as the server:
 
 ```powershell
@@ -79,7 +98,7 @@ node --check castwell/static/app.js
 .\.venv\Scripts\python.exe scripts/smoke_long_episode.py --output .local\long-episode-check\report.json
 ```
 
-The browser check uses an isolated temporary library, synthetic audio, imported transcripts, local RSS, and the rule detector. It runs real FFmpeg exports and checks desktop/mobile behavior. It does not access your listening library, download weights, contact paid services, or measure speech-model accuracy. GitHub Actions runs this fixture suite and retains browser screenshots on every push.
+The browser check uses an isolated temporary library, synthetic audio, imported transcripts, local RSS and the rule detector. It runs real FFmpeg exports and checks desktop and emulated mobile behavior, including shared resume positions on original and cleaned timelines. It does not access your listening library, download weights, contact paid services or measure speech-model accuracy. GitHub Actions runs this fixture suite and retains browser screenshots on every push.
 
 The long-episode gate generates two 60-minute recordings, applies mixed podcast preferences, approves a known 60-second cut, and streams an audio ZIP to disk. It checks decoded durations, transcript timelines, original hashes, and temporary-file cleanup with zero model calls. Its temporary library requires about 1 GiB of free storage and is removed after the report is saved. This validates full-length handling; it does not measure ad detection accuracy.
 
@@ -92,11 +111,15 @@ Before using cleaned audio as your normal listening copy, test a complete episod
 3. Listen to the complete original while comparing its transcript and proposals. Record every real ad missed, every editorial or parody passage proposed, and boundary errors at the start and end of each read. A high model confidence does not substitute for this check.
 4. Approve only the intervals you intend to remove. Export the batch and inspect the archive report: keep episodes must use originals; cleaned episodes must contain only your approved cuts; unavailable requested versions must be reported.
 5. Listen around every splice and check the cleaned audio beginning and ending. Compare the removed duration with your selections and confirm the original is still playable.
-6. Restart Castwell while idle. Confirm show choices, favorites, played state, playback positions, transcripts, cut revisions, and prepared recordings remain available. Repeat the installation checker.
+6. Restart Castwell while idle. Confirm show choices, favorites, played state, playback positions, transcripts, cut revisions, and prepared recordings remain available. Repeat the home status or native installation check for your deployment.
 
 For unattended removal, the current evidence is insufficient. The [matched model comparison](standardized-model-comparison-2026-10-08.md) and [policy pilot](policy-pilot-2026-10-09.md) include missed commercial speech and incorrectly selected editorial/parody speech. The October 9 v9 classifier experiment was withheld because it introduced a commercial boundary regression. The 0.5.2 candidate selects Qwen3.8 with compact scenes and endpoint review, subject to manual approval; the earlier v8 setup remains historical evidence. Speech gaps, music, blended promotions, jokes, and inaccurate timestamps all need listening judgment.
 
 ## Backup and recovery
+
+**Docker home** uses a separate library volume. Once jobs, feed refreshes and exports finish, run `python scripts/home.py stop`. Back up the library volume and protect the certificate volume and private login directory. Retain the pinned models. Never delete volumes to upgrade. See [home management and recovery](home.md#manage-and-recover) for volume names and commands.
+
+### Native installations
 
 Before upgrading, wait for the queue to become idle, stop Castwell, and copy the **entire data directory** to a private backup location. This includes `library.sqlite3`, any SQLite WAL files, originals, and cleaned media. Copy an external speech-model cache separately. Preserve the installed classifier model and runtime provenance so the same inference profile can be restored.
 
@@ -108,6 +131,6 @@ Interrupted jobs are retained for retry. A retry reuses completed recordings and
 
 ## Deployment scope
 
-Run one Castwell worker per data directory on a local filesystem suitable for SQLite. Bind the app and model server to loopback. There is no login or account separation. The host allowlist and cross-origin request checks are useful protections for the local application; they do not supply authentication, TLS, or authorization for public hosting. A deployment shared beyond the trusted device requires separately configured authenticated private access and its own security review.
+Run one Castwell worker per data directory on a local filesystem suitable for SQLite. Never point two servers at the same library. The home gateway supplies HTTPS and one shared login. The underlying app and model server must stay private. A host allowlist and cross-origin checks alone do not provide authentication. Public hosting and separate user accounts are outside this deployment's scope.
 
 Keep logs under `.local` and monitor free space before large downloads. RSS refresh is manual. No recurring feed polling, background purchase, or automatic paid-model fallback is enabled by these release steps.
