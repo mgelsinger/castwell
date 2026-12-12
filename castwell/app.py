@@ -19,6 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError, ConfigDict
+from starlette.datastructures import MutableHeaders
 
 from . import processing, __version__
 from .feeds import read_feed
@@ -92,6 +93,12 @@ class ManagedArchiveResponse(FileResponse):
 
 class CutsRequest(BaseModel):
     cuts: list[dict] = Field(max_length=10000)
+
+
+class CoverageReviewRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    reviewed: bool = Field(strict=True)
+    review_token: str = Field(strict=True, min_length=64, max_length=64, pattern=r'^[a-f0-9]{64}$')
 
 
 
@@ -182,6 +189,8 @@ def create_app(data_dir=None):
     feed_refresh_lock = threading.Lock()
     feed_refresh_state = {'status': 'idle', 'results': [], 'total': 0, 'completed': 0}
     export_slots = threading.BoundedSemaphore(2)
+    transfer_lock = threading.Lock()
+    transfers_active = 0
 
     @asynccontextmanager
     async def lifespan(app):
@@ -196,8 +205,7 @@ def create_app(data_dir=None):
     app.add_middleware(AllowedHosts)
     app.state.library, app.state.jobs, app.state.settings = library, jobs, settings
 
-    @app.middleware('http')
-    async def local_requests(request: Request, call_next):
+    def reject_request(request: Request):
         # A local service must not accept mutations from arbitrary web pages.
         if request.method not in ('GET', 'HEAD', 'OPTIONS'):
             origin = request.headers.get('origin')
@@ -211,14 +219,45 @@ def create_app(data_dir=None):
                     return JSONResponse({'detail': 'The upload exceeds the allowed size'}, status_code=413)
             except ValueError:
                 return JSONResponse({'detail': 'Invalid content length'}, status_code=400)
-        response = await call_next(request)
-        response.headers['X-Content-Type-Options'] = 'nosniff'
-        # Chromium gives native POST forms Origin:null under no-referrer.
-        # Same-origin retains useful form provenance while sending no referrer
-        # to external podcast artwork or other external destinations.
-        response.headers['Referrer-Policy'] = 'same-origin'
-        response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: http: data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-        return response
+
+    def local_requests(app):
+        # Keep the ASGI stream intact. Multipart parsing starts before the
+        # route runs, and ZIP cleanup must finish even when sending fails.
+        async def tracked(scope, receive, send):
+            nonlocal transfers_active
+            if scope['type'] != 'http':
+                return await app(scope, receive, send)
+            error = reject_request(Request(scope))
+            if error is not None:
+                return await error(scope, receive, send)
+
+            async def send_response(message):
+                if message['type'] == 'http.response.start':
+                    headers = MutableHeaders(scope=message)
+                    headers['X-Content-Type-Options'] = 'nosniff'
+                    # Chromium gives native POST forms Origin:null under no-referrer.
+                    headers['Referrer-Policy'] = 'same-origin'
+                    headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: http: data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+                await send(message)
+
+            path = scope['path']
+            is_transfer = (
+                path in ('/api/audio', '/api/feeds/export', '/static/castwell-source.zip')
+                or path.startswith(('/media/', '/api/export/'))
+                or (scope['method'] == 'POST' and path.startswith('/api/feeds'))
+                or (path.startswith('/api/episodes/') and path.endswith(('/transcript', '/decisions'))))
+            if not is_transfer:
+                return await app(scope, receive, send_response)
+            with transfer_lock:
+                transfers_active += 1
+            try:
+                await app(scope, receive, send_response)
+            finally:
+                with transfer_lock:
+                    transfers_active -= 1
+        return tracked
+
+    app.add_middleware(local_requests)
 
     @app.exception_handler(KeyError)
     async def missing(request, exc):
@@ -238,10 +277,21 @@ def create_app(data_dir=None):
     async def processing_error(request, exc):
         return JSONResponse({'detail': str(exc)}, status_code=400)
 
-    def ensure_idle(episode_id):
-        library.get(episode_id)
+    def idle_episode(episode_id):
+        record = library.get(episode_id)
         if episode_id in jobs.pending:
             raise HTTPException(409, 'This episode is processing. Wait for it to finish.')
+        return record
+
+    def editable_episode(episode_id, request):
+        # Check within the same jobs.lock as the write. Legacy API clients can
+        # omit the token, but a stale, empty or duplicate token must fail closed.
+        record = idle_episode(episode_id)
+        supplied = request.headers.getlist('x-castwell-cut-token')
+        if supplied and supplied != [library.cut_edit_token(record)]:
+            raise HTTPException(409, 'The cuts, recording or transcript changed since you opened this edit. '
+                                     'Nothing was overwritten. Copy any draft changes before reloading the episode.')
+        return record
 
     def batch_response(results):
         response = {name: sum(item['status'] == name for item in results)
@@ -258,13 +308,21 @@ def create_app(data_dir=None):
                 results.append({'episode_id': episode_id, 'status': 'failed', 'detail': 'Episode not found'})
         return records, results
 
+    @app.get('/api/live', status_code=204)
+    async def live():
+        # Classifier checks hold the queue lock for the duration of inference.
+        return Response(status_code=204)
+
     @app.get('/api/health')
     def health():
         snapshot = jobs.snapshot()
         with feed_refresh_lock:
             refresh = {key: feed_refresh_state[key] for key in ('status', 'total', 'completed')}
+        with transfer_lock:
+            transfers = transfers_active
         return {'status': 'ok', 'version': __version__, 'startup_time': started_at,
                 'refresh': refresh, 'refresh_running': refresh['status'] == 'running',
+                'transfers_active': transfers,
                 'queue': {'total': len(snapshot), 'queued': sum(item['status'] == 'queued' for item in snapshot),
                           'active': sum(item['status'] != 'queued' for item in snapshot)}}
 
@@ -513,10 +571,9 @@ def create_app(data_dir=None):
         return {'revisions': library.revisions(episode_id)}
 
     @app.post('/api/episodes/{episode_id}/revisions/{revision_id}/restore')
-    def restore_revision(episode_id: str, revision_id: str):
+    def restore_revision(episode_id: str, revision_id: str, request: Request):
         with jobs.lock:
-            ensure_idle(episode_id)
-            record = library.get(episode_id)
+            record = editable_episode(episode_id, request)
             cuts = processing.validate_cuts(library.revision(episode_id, revision_id)['cuts'], record['duration'])
             library.save_revision(episode_id, record['cuts'], 'Before restoring an earlier edit')
             library.update(episode_id, cuts=cuts, cleaned=None, cleaned_duration=0, removed_seconds=0, analysis_done=True, pending_job=None, status='review', error=None, progress='Earlier cuts restored. Export to apply them.')
@@ -561,11 +618,22 @@ def create_app(data_dir=None):
 
     @app.post('/api/settings/test-classifier')
     def test_classifier():
-        return settings.test_classifier()
+        # Hold both admission locks through the provider call, so neither a
+        # queued episode nor model preparation can start between check and use.
+        with jobs.lock, model_work.lock:
+            if (jobs.pending or any(record['status'] in ACTIVE_STATUSES for record in library.all(include_large=False))
+                    or model_work.state['status'] in {'running', 'queued', 'preparing', 'downloading', 'loading'}):
+                raise HTTPException(409, 'Finish queued episodes and speech model preparation before testing the classifier.')
+            return settings.test_classifier()
 
     @app.post('/api/models/prepare', status_code=202)
     def prepare_model():
-        return {'started': model_work.submit()}
+        if settings.get().get('home_server'):
+            raise HTTPException(409, 'The home server manages its pinned speech model during setup.')
+        with jobs.lock:
+            if jobs.pending:
+                raise HTTPException(409, 'Finish queued episodes before preparing a speech model.')
+            return {'started': model_work.submit()}
 
     @app.get('/api/models/status')
     def model_status():
@@ -574,14 +642,24 @@ def create_app(data_dir=None):
     def check_detector(detector):
         if detector not in (None, 'auto', 'heuristic', 'ai'):
             raise ValueError('Detector must be auto, heuristic, or ai')
+        if detector == 'heuristic' and settings.get().get('home_server'):
+            raise ValueError('The home server requires its managed CUDA classifier. Choose ai or auto.')
 
     def check_process_options(body):
         check_detector(body.detector)
         if body.download_only and (body.redetect or body.retranscribe):
             raise ValueError('Audio-only downloads cannot also request transcription or ad detection')
 
+    def ensure_speech_preparation_idle():
+        # Admission callers hold jobs.lock then model_work.lock. The preparation
+        # worker releases its state lock before loading or invoking callbacks.
+        if model_work.state['status'] in {'running', 'queued', 'preparing', 'downloading', 'loading'}:
+            raise HTTPException(409, 'Finish speech model preparation before preparing episodes.')
+
     def queue_selection(ids, operation, options=None, retry=False):
-        with jobs.lock:
+        with jobs.lock, model_work.lock:
+            if operation == 'process':
+                ensure_speech_preparation_idle()
             records, results = selected_records(ids)
             for record in records:
                 episode_id = record['id']
@@ -619,7 +697,9 @@ def create_app(data_dir=None):
     @app.post('/api/episodes/{episode_id}/process', status_code=202)
     def process(episode_id: str, body: ProcessRequest):
         check_process_options(body)
-        return {'queued': jobs.submit(episode_id, 'process', body)}
+        with jobs.lock, model_work.lock:
+            ensure_speech_preparation_idle()
+            return {'queued': jobs.submit(episode_id, 'process', body)}
 
     @app.post('/api/process', status_code=202)
     def batch(body: BatchRequest):
@@ -639,10 +719,9 @@ def create_app(data_dir=None):
         return queue_selection(body.ids, 'process', retry=True)
 
     @app.post('/api/episodes/{episode_id}/cuts')
-    def save_cuts(episode_id: str, body: CutsRequest):
+    def save_cuts(episode_id: str, body: CutsRequest, request: Request):
         with jobs.lock:
-            ensure_idle(episode_id)
-            record = library.get(episode_id)
+            record = editable_episode(episode_id, request)
             if record['duration'] <= 0:
                 raise ValueError('Download this episode before adding cuts')
             cuts = processing.validate_cuts(body.cuts, record['duration'])
@@ -660,15 +739,30 @@ def create_app(data_dir=None):
             raise ValueError('Prepare and review this episode before exporting cuts')
         return {'queued': jobs.submit(episode_id, 'render')}
 
+    @app.post('/api/episodes/{episode_id}/coverage-review')
+    def review_coverage(episode_id: str, body: CoverageReviewRequest):
+        if body.reviewed is not True:
+            raise ValueError('Confirm that you listened and addressed any missed advertisements before resolving coverage.')
+        with jobs.lock:
+            record = idle_episode(episode_id)
+            if record['status'] in ACTIVE_STATUSES:
+                raise HTTPException(409, 'This episode is processing. Wait for it to finish.')
+            current = library.coverage_review_token(record)
+            if current is None:
+                raise ValueError('An existing managed original and transcript are required before reviewing coverage.')
+            if current != body.review_token:
+                raise HTTPException(409, 'The original audio or transcript changed. Reopen the episode and review its current coverage.')
+            reviewed = library.acknowledge_coverage(episode_id, body.review_token)
+            return library.public(reviewed, detail=True)
+
     @app.post('/api/episodes/{episode_id}/transcript')
     def import_transcript(episode_id: str, body: dict):
         with jobs.lock:
-            ensure_idle(episode_id)
-            record = library.get(episode_id)
+            record = idle_episode(episode_id)
             transcript = processing.validate_transcript(body, record['duration'] or None)
             if record['cuts']:
                 library.save_revision(episode_id, record['cuts'], 'Before replacing the transcript')
-            library.update(episode_id, transcript=transcript, cuts=[], cleaned=None, cleaned_duration=0, removed_seconds=0, analysis_done=False, pending_job=None, error=None, status='available', progress='Transcript imported. Process to detect ads.')
+            library.update(episode_id, transcript=transcript, coverage_review=None, cuts=[], cleaned=None, cleaned_duration=0, removed_seconds=0, analysis_done=False, pending_job=None, error=None, status='available', progress='Transcript imported. Process to detect ads.')
             return library.public(library.get(episode_id), detail=True)
 
     @app.get('/api/episodes/{episode_id}/transcript')
@@ -866,6 +960,8 @@ def create_app(data_dir=None):
             if record['archived']:
                 continue
             public = library.public(record)
+            if not public['export_ready']:
+                continue
             if record.get('ad_mode') == 'keep' and public['has_audio']:
                 variant, path = 'original', Path(record['audio'])
             elif public['preferred_version'] == 'cleaned':

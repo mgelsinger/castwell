@@ -94,11 +94,13 @@ def test_single_refresh_does_not_restore_subscription_removed_during_fetch(suite
     request.start()
     try:
         assert fetching.wait(5)
+        assert client.get('/api/health').json()['transfers_active'] == 1
         assert client.delete(f'/api/feeds/{feed_id}').status_code == 200
     finally:
         release.set()
         request.join(timeout=5)
     assert not request.is_alive()
+    assert client.get('/api/health').json()['transfers_active'] == 0
     assert response[0].status_code == 404
     assert all(feed['id'] != feed_id for feed in library.feeds())
     with pytest.raises(KeyError):
@@ -223,6 +225,21 @@ def test_batch_prevalidation_cannot_partly_queue_and_reports_missing_ids(suite):
         assert response.json()['failed'] == 1 and response.json()['queued'] == 0
 
 
+def test_home_rejects_manual_model_setup_and_heuristic_jobs_before_submission(suite, monkeypatch):
+    app, client = suite
+    profile = {**app.state.settings.get(), 'home_server': True, 'detector': 'ai'}
+    monkeypatch.setattr(app.state.settings, 'get', lambda: profile)
+    monkeypatch.setattr('castwell.app.ModelPreparation.submit', lambda self: pytest.fail('Unexpected model work'))
+    monkeypatch.setattr(app.state.jobs, 'submit', lambda *args: pytest.fail('Unexpected queue admission'))
+    assert client.post('/api/models/prepare').status_code == 409
+    assert client.get('/api/models/status').json()['status'] == 'idle'
+    for route, body in (('/api/episodes/remove/process', {}), ('/api/process', {'ids': ['keep', 'remove']})):
+        response = client.post(route, json={**body, 'detector': 'heuristic'})
+        assert response.status_code == 400 and 'CUDA classifier' in response.json()['detail']
+    assert not app.state.jobs.pending
+    assert all(app.state.library.get(key)['pending_job'] is None for key in ('keep', 'remove'))
+
+
 def test_batch_state_is_explicit_strict_and_reports_missing(suite):
     app, client = suite
     response = client.patch('/api/episodes/batch/state', json={'ids': ['remove', 'keep', 'missing'], 'favorite': True, 'played': True})
@@ -260,19 +277,62 @@ def test_zip_prefers_per_show_policy_reports_omissions_and_cleans_workspace(suit
     library.set_podcast_mode([library.get('keep')['podcast_id']], 'keep')
     response = client.post('/api/export/archive', json={'ids': ['remove', 'keep', 'upload', 'missing']})
     assert response.status_code == 200 and response.headers['content-type'] == 'application/zip'
-    assert response.headers['x-castwell-included'] == '2'
+    assert response.headers['x-castwell-included'] == '1'
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         report = json.loads(archive.read('report.json'))
-        assert report['included_count'] == 2 and report['omitted_count'] == 2
-        remove = next(item for item in report['included'] if item['episode_id'] == 'remove')
+        assert report['included_count'] == 1 and report['omitted_count'] == 3
+        remove = next(item for item in report['omitted'] if item['episode_id'] == 'remove')
         keep = next(item for item in report['included'] if item['episode_id'] == 'keep')
-        assert remove['version'] == 'cleaned' and remove['approved_cut_count'] == 1
+        assert 'review' in remove['detail']
         assert keep['version'] == 'original' and keep['approved_cut_count'] == 0
-        assert archive.read(remove['file']) == b'cleaned-remove'
         assert archive.read(keep['file']) == b'original-keep'
         assert 'private-media' not in archive.read('report.json').decode()
         assert str(library.root) not in archive.read('report.json').decode()
     assert list((library.root / '.exports').iterdir()) == []
+    # Explicit cleaned exports remain available as manual previews, without
+    # entering the preferred completed batch or podcast feed.
+    response = client.post('/api/export/archive', json={'ids': ['remove'], 'version': 'cleaned'})
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        report = json.loads(archive.read('report.json'))
+        assert report['included'][0]['version'] == 'cleaned'
+        assert report['included'][0]['pending_review'] is True
+        assert archive.read(report['included'][0]['file']) == b'cleaned-remove'
+    assert '<guid isPermaLink="false">remove</guid>' not in client.get('/api/export/feed').text
+
+
+def test_coverage_warnings_block_remove_completion_but_keep_original_is_ready(suite):
+    app, client = suite
+    library = app.state.library
+    cuts = [{'start': 1, 'end': 2, 'approved': True}]
+    transcript = {'duration': 12, 'segments': [
+        {'id': 0, 'start': 0, 'end': 2, 'text': 'Opening.'},
+        {'id': 1, 'start': 7, 'end': 12, 'text': 'Return.'}]}
+    for identifier in ('remove', 'keep'):
+        prepared(library, identifier, cuts, cleaned=True)
+        library.update(identifier, transcript=transcript)
+    prepared(library, 'upload', cuts=[])
+    library.update('upload', transcript=transcript)
+    library.set_podcast_mode([library.get('keep')['podcast_id']], 'keep')
+    summaries = {episode['id']: episode for episode in library.summaries()}
+    assert summaries['remove']['status'] == 'review'
+    assert summaries['remove']['preferred_version'] == 'original'
+    assert summaries['remove']['export_ready'] is False
+    assert summaries['keep']['status'] == 'ready'
+    assert summaries['keep']['preferred_version'] == 'original'
+    assert summaries['keep']['export_ready'] is True
+    response = client.post('/api/export/archive', json={'ids': ['remove', 'keep', 'upload']})
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        report = json.loads(archive.read('report.json'))
+        assert [item['episode_id'] for item in report['included']] == ['keep']
+        assert [item['episode_id'] for item in report['omitted']] == ['remove', 'upload']
+        assert archive.read(report['included'][0]['file']) == b'original-keep'
+    feed = client.get('/api/export/feed').text
+    assert '<guid isPermaLink="false">remove</guid>' not in feed
+    assert '<guid isPermaLink="false">upload</guid>' not in feed
+    assert '<guid isPermaLink="false">keep</guid>' in feed
+    # Warnings also survive reopening and lightweight reads used by RSS.
+    reopened = Library(library.root)
+    assert reopened.get('remove', include_large=False)['transcript_review'] is True
 
 
 def test_zip_form_streams_native_download_and_strips_imported_transcript_metadata(suite):
@@ -317,6 +377,123 @@ def test_archive_disconnect_or_send_failure_cleans_files_and_releases_capacity(s
     assert list((library.root / '.exports').iterdir()) == []
 
 
+@pytest.mark.parametrize('disconnect', [False, True])
+def test_health_tracks_concurrent_multipart_receive_and_streaming_archive(suite, monkeypatch, disconnect):
+    app, client = suite
+    prepared(app.state.library, 'remove')
+    monkeypatch.setattr('castwell.processing.probe_duration', lambda path: 12)
+
+    def active():
+        return client.get('/api/health').json()['transfers_active']
+
+    async def exercise():
+        # Exercise the ASGI boundary directly. TestClient normally buffers an
+        # entire request or response, hiding the time spent on the wire.
+        scope = {'type': 'http', 'method': 'POST', 'scheme': 'http', 'query_string': b'',
+                 'asgi': {'spec_version': '2.4'}, 'headers': [(b'host', b'testserver')]}
+        upload = {**scope, 'path': '/api/audio', 'headers': scope['headers'] + [
+            (b'content-type', b'multipart/form-data; boundary=test')]}
+        export = {**scope, 'path': '/api/export/archive', 'headers': scope['headers'] + [
+            (b'content-type', b'application/json')]}
+        reading, sending, resume_upload, resume_export = [asyncio.Event() for _ in range(4)]
+        statuses = []
+
+        async def receive_upload():
+            reading.set()
+            await resume_upload.wait()
+            if disconnect:
+                return {'type': 'http.disconnect'}
+            return {'type': 'http.request', 'body': (
+                b'--test\r\nContent-Disposition: form-data; name="file"; filename="test.wav"\r\n'
+                b'Content-Type: audio/wav\r\n\r\nrecording\r\n--test--\r\n')}
+
+        async def receive_export():
+            return {'type': 'http.request', 'body': b'{"ids":["remove"]}'}
+
+        async def send(message):
+            if message['type'] == 'http.response.start':
+                statuses.append(message['status'])
+            elif message.get('body', b'').startswith(b'PK'):
+                sending.set()
+                await resume_export.wait()
+                if disconnect:
+                    raise RuntimeError('Simulated ZIP disconnect')
+
+        upload_task = asyncio.create_task(app(upload, receive_upload, send))
+        export_task = asyncio.create_task(app(export, receive_export, send))
+        try:
+            await asyncio.wait_for(asyncio.gather(reading.wait(), sending.wait()), timeout=5)
+            assert active() == 2
+            resume_upload.set()
+            await asyncio.wait_for(upload_task, timeout=5)
+            assert active() == 1
+            resume_export.set()
+            if disconnect:
+                with pytest.raises(RuntimeError, match='Simulated ZIP disconnect'):
+                    await asyncio.wait_for(export_task, timeout=5)
+            else:
+                await asyncio.wait_for(export_task, timeout=5)
+                assert statuses == [200, 201]
+        finally:
+            resume_upload.set()
+            resume_export.set()
+            await asyncio.gather(upload_task, export_task, return_exceptions=True)
+
+    asyncio.run(exercise())
+    assert active() == 0
+    assert not list((app.state.library.root / '.exports').iterdir())
+
+
+def test_failed_upload_releases_transfer_and_temporary_file(suite, monkeypatch):
+    app, client = suite
+
+    def reject(path):
+        assert client.get('/api/health').json()['transfers_active'] == 1
+        raise ValueError('Invalid recording')
+
+    monkeypatch.setattr('castwell.processing.probe_duration', reject)
+    response = client.post('/api/audio', files={'file': ('test.wav', b'broken', 'audio/wav')})
+    assert response.status_code == 400 and 'Invalid recording' in response.text
+    assert not list((app.state.library.root / '.uploads').iterdir())
+    assert client.get('/api/health').json()['transfers_active'] == 0
+
+
+def test_upload_rejections_and_browser_protections_survive_stream_tracking(suite):
+    app, client = suite
+    for headers, expected in (({'Content-Length': str(3 * 1024**3)}, 413),
+                              ({'Content-Length': 'invalid'}, 400),
+                              ({'Origin': 'https://other.example'}, 403),
+                              ({'Sec-Fetch-Site': 'cross-site'}, 403)):
+        assert client.post('/api/audio', headers=headers).status_code == expected
+    assert client.get('/api/health').json()['transfers_active'] == 0
+    assert not (app.state.library.root / '.uploads').exists()
+    for path in ('/', '/api/health', '/static/app.js'):
+        response = client.get(path)
+        assert response.headers['referrer-policy'] == 'same-origin'
+        assert response.headers['x-content-type-options'] == 'nosniff'
+        assert "frame-ancestors 'none'" in response.headers['content-security-policy']
+
+
+def test_cancelled_range_request_releases_transfer_without_affecting_playback(suite):
+    app, client = suite
+    path = '/media/remove/original'
+    prepared(app.state.library, 'remove')
+    scope = {'type': 'http', 'method': 'GET', 'scheme': 'http', 'path': path, 'query_string': b'',
+             'asgi': {'spec_version': '2.4'},
+             'headers': [(b'host', b'testserver'), (b'range', b'bytes=0-3')]}
+
+    async def send(message):
+        if message['type'] == 'http.response.body':
+            assert message['body'] == b'orig'
+            assert client.get('/api/health').json()['transfers_active'] == 1
+            raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(app(scope, None, send))
+    assert client.get('/api/health').json()['transfers_active'] == 0
+    assert client.get(path).content == b'original-remove'
+
+
 def test_zip_limits_selection_and_reports_disk_space_before_publishing(suite, monkeypatch):
     app, client = suite
     library = app.state.library
@@ -330,6 +507,7 @@ def test_zip_limits_selection_and_reports_disk_space_before_publishing(suite, mo
         assert report['audio_bytes'] <= 20
     monkeypatch.setattr('castwell.app.shutil.disk_usage', lambda root: type('Usage', (), {'free': 0})())
     assert client.post('/api/export/archive', json={'ids': ['remove']}).status_code == 400
+    assert client.get('/api/health').json()['transfers_active'] == 0
     assert list((library.root / '.exports').iterdir()) == []
 
 
@@ -424,6 +602,7 @@ def test_catalogue_and_health_do_not_expose_private_feed_credentials(suite):
             assert secret not in response.text
     health = client.get('/api/health').json()
     assert health['status'] == 'ok' and health['version'] and health['startup_time']
+    assert type(health['transfers_active']) is int and health['transfers_active'] == 0
     assert health['queue']['total'] == 0
 
 

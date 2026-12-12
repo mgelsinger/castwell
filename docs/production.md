@@ -1,95 +1,75 @@
-# Castwell production operation
+# Operating Castwell at home
 
-Castwell supports a local, single-user podcast library with batch preparation and reviewed audio exports. Its production boundary is a trusted computer with one server worker, durable local storage, and manual approval of ad cuts. The release checks below verify software and installation readiness. A full-podcast listening test remains the acceptance step for your shows and recording conditions.
+<a id="start-the-suite-on-windows"></a>
 
-**The current ad-removal classifier has not passed production acceptance.** In the [full CUDA recording evaluation](evaluations/2026-10-11-full-stdwytk-cuda.html), classification took 106:34 for a 79:55 episode and still missed two ad openings and proposed an extra sponsor transition. The fake rutabaga read was preserved. Installation checks and successful exports do not make that performance acceptable for routine batch processing. Keep every cut subject to review until the replacement workflow has measured speed and accuracy evidence, followed by listening verification.
+## Run Castwell on a home network
 
-The [experimental speed repair](evaluations/2026-10-12-classifier-speed-repair.md) reduced classification to 6:07 on the same transcript and GPU. It covered all labeled commercial words but proposed seven protected words. A later boundary adjustment regressed accuracy and was rejected. The tested prototype remains separate from application detection and packaged releases; this result has not cleared production acceptance.
+Use the [authenticated Docker setup](home.md). It is the only supported deployment, including on Windows with Docker Desktop and WSL 2. One host runs the queue and CUDA models. Phones, tablets and computers use the same HTTPS address. Everyone with the login has full access to the shared library. Keep the gateway private to your home network and leave the application and classifier ports unpublished.
 
-## Start the suite on Windows
+For a new server, substitute the host's private IPv4 address and run these commands from the project folder. Omit `--download-models` when the pinned files are already in the standard cache.
 
-For the portable app and full installer, follow [Windows desktop installation](windows.md). Both bundle CUDA inference runtimes and require NVIDIA hardware. The desktop launcher owns its services, verifies GPU execution, and stops instead of switching inference to CPU. Speech weights and classifier weights remain separate.
-
-Use the installed project environment and pinned native llama.cpp/Qwen3.8 profile described in [local models](local-models.md). From the repository directory:
-
-```powershell
-.\scripts\start_suite.ps1 -ReviewedProfile
+```bash
+python scripts/home.py setup --ip 192.168.1.25 --download-models
+python scripts/home.py status
 ```
 
-The launcher honors the saved or explicitly selected speech model and selects `small.en` when none is saved. `-ReviewedProfile` selects the verified v8 contextual detector, bounded Qwen reasoning, and manual approval; it does not change the speech model. Without that switch, the launcher retains your saved processing settings. Model weights and FFmpeg must already be installed; the suite launcher does not download them or spend money on a provider. It verifies pinned model/runtime files, checks existing process ownership before reusing ports, and writes service state under `.local/runtime`.
-
-Open `http://127.0.0.1:8000`. Select a podcast and choose **Remove ads** or **Keep original**. Removing ads prepares suggestions for your review; it does not promise that every commercial will be recognized. Keeping ads prepares transcripts and retains the original recording. The saved podcast choice applies when you queue episodes, so changing it later does not alter an already queued job.
-
-Select episodes or all episodes in a podcast to download, prepare, retry, cancel, export approved cuts, update listening state, or download an archive. Preparation and download selections of 50 or more episodes show the total and require confirmation before queueing. Review boundaries before exporting cleaned audio. A batch reports each item so successful work remains usable when another episode fails. ZIP exports allow up to 500 episodes and 10 GiB of audio and transcript payload, plus manifest and container headers. Oversized transcript attachments are omitted with a report entry while their audio remains included.
-
-`-ValidateOnly` verifies the installed prerequisites without starting services. `-Port`, `-ClassifierPort`, `-DataDirectory`, `-ModelCache`, and `-SpeechModel` support an existing custom installation. The suite does not change transcription quality settings by downloading a larger untested model.
-
-Stop the recorded services while the queue is idle:
-
-```powershell
-.\scripts\stop_suite.ps1
-```
-
-The stop command verifies recorded process IDs, creation times, and commands before stopping them. It refuses active jobs by default. `-CancelJobs` first requests cancellation of active jobs; completed artifacts remain available for retry. `-ValidateOnly` checks ownership without stopping services.
+[Connect each device](home.md#connect-a-phone-tablet-or-computer) using the verified certificate. For an earlier installation, read [how to preserve the old library](windows.md) before changing anything.
 
 ## Run the installation check
 
-Keep Castwell and the local classifier running with no queued episode jobs, feed refresh, or speech-model preparation. Use the same data directory as the server:
+1. Run `python scripts/home.py status`. Check that the containers are running, HTTPS rejects anonymous access and the saved login works. Compare the certificate fingerprint against the certificate on each device.
+2. From another device on the same home network, sign in, open an episode, seek, pause and download the original. Reopen the episode on the first device after the library refreshes and check the saved position.
+3. Prepare a short episode with **Remove ads**. Confirm that a transcript appears, the episode waits for review and no cut is silently approved. Check a known edit and listen to the export. Verify the original still plays.
+4. When idle, run `python scripts/home.py stop`, then `python scripts/home.py start`. Repeat the status check. Verify the library, cuts, playback position and exported file survived.
 
-```powershell
-.\.venv\Scripts\python.exe scripts/check_release.py `
-  --app-url http://127.0.0.1:8000 `
-  --data-dir D:\Projects\castwell\data `
-  --require-local-ai `
-  --output .local\release-readiness.json
-```
+If a device cannot reach the site, check the saved IP address, home network isolation and firewall scope. For model startup failures, [check the GPU and memory available to Docker](home.md#check-performance). A sleeping classifier between jobs is normal. GPU-heavy applications can leave too little memory for the 27B model. There is no CPU inference fallback.
 
-The checker returns exit code `0` when its operational checks pass and `1` when a blocker remains. Its JSON includes the exact time, installed app version, individual results, library counts, and free storage. `--base-url` and `--json` are aliases for the URL and report arguments. The default reserve is 20 GiB; increase `--minimum-free-gb` for a larger planned batch. A recording, transcript, temporary decoded audio, and cleaned export can coexist, so compressed download sizes alone are insufficient for capacity planning.
+## Manage batches and playback
 
-The command makes only local GET requests, with a 32 MiB limit per JSON response for larger catalogues. It checks app health, podcast APIs, dependencies, cached transcription files, manual approval settings, actual app and classifier listen addresses, idle queue and background operations, SQLite integrity, stored cut ranges, referenced recordings, matching episode IDs, and available storage. A configured local classifier is checked through its model list, without inference. Hosted classifiers are never contacted. Reports omit transcripts, titles, subscription addresses, credentials, and stored media paths.
-
-`ready: true` means the installation checks passed within the stated local scope. The report always retains a warning that podcast accuracy needs a listening acceptance test. It does not validate model weights by inference, prove word alignment, simulate an interrupted download, or establish internet-facing security.
-
-## Release verification
-
-Run once after changing code or processing behavior:
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q
-node --check castwell/static/app.js
-.\.venv\Scripts\python.exe scripts/smoke_browser.py --artifacts .local\suite-browser-check
-.\.venv\Scripts\python.exe scripts/smoke_long_episode.py --output .local\long-episode-check\report.json
-```
-
-The browser check uses an isolated temporary library, synthetic audio, imported transcripts, local RSS, and the rule detector. It runs real FFmpeg exports and checks desktop/mobile behavior. It does not access your listening library, download weights, contact paid services, or measure speech-model accuracy. GitHub Actions runs this fixture suite and retains browser screenshots on every push.
-
-The long-episode gate generates two 60-minute recordings, applies mixed podcast preferences, approves a known 60-second cut, and streams an audio ZIP to disk. It checks decoded durations, transcript timelines, original hashes, and temporary-file cleanup with zero model calls. Its temporary library requires about 1 GiB of free storage and is removed after the report is saved. This validates full-length handling; it does not measure ad detection accuracy.
+- **Queueing.** Each episode captures its show's ad preference when queued. Changing the preference later affects new jobs and preferred playback. The queue processes one episode at a time while the host stays awake. Closing the browser leaves queued work running.
+- **Selection.** The library displays 48 matches at a time. **Select matching episodes** includes all matching pages. Downloads and preparation ask for confirmation at 50 or more episodes.
+- **Review.** Use **Hear start** and **Hear end** to audition the original around a boundary without changing your listening position. Inspect flagged gaps, correct any errors and save. Use **I've listened and addressed any missed ads** only after listening to every flagged passage. An unapproved suggestion or unresolved coverage warning can leave a partial export out of preferred playback and RSS.
+- **Edits.** Saving new cuts or replacing a transcript invalidates the prior cleaned export. Restore an earlier cut revision if needed, then render again. Browser saves and restores reject stale edits made against an older version. Copy your draft before reloading.
+- **Downloads.** A ZIP accepts up to 500 episodes and 10 GiB of audio and transcript content. Check `report.json` for unavailable versions or omitted transcripts. Smaller batches need less temporary disk space.
+- **Playback.** Pause before switching devices. Reopen after the library refreshes to pick up shared progress. If two devices play simultaneously, the last saved position wins. Library RSS needs a player that trusts the certificate and authenticates both feed and audio requests. Keep passwords out of URLs.
+- **Recovery.** Retry only failed or interrupted jobs. Retries can reuse downloaded audio and valid transcripts. Request new ad detection explicitly when you intend to replace prior decisions.
 
 ## Full podcast acceptance
 
-Before using cleaned audio as your normal listening copy, test a complete episode from each show you use. Include a genuine host-read ad, an unpaid fake ad such as the rutabaga parody, and an episode with no commercial. Feed advertisements can vary by region, date, or download, so preserve the exact original used for the test.
+The detector targets sponsor, product and affiliate reads, including humorous ones, and distinct podcast promos. It should preserve fake ads, unpaid jokes, ordinary conversation, current-show navigation and short recommendations woven into the discussion. **Every proposed cut requires human review.**
 
-1. Start with manual approval enabled. Set one show to **Keep original** and another to **Remove ads**, then queue both in one preparation batch.
-2. Check that both produce playable originals and searchable transcripts, that the keep choice skips ad detection, and that the remove choice produces reviewable proposals or a clear error. Measure the elapsed time and available storage for the full batch.
-3. Listen to the complete original while comparing its transcript and proposals. Record every real ad missed, every editorial or parody passage proposed, and boundary errors at the start and end of each read. A high model confidence does not substitute for this check.
-4. Approve only the intervals you intend to remove. Export the batch and inspect the archive report: keep episodes must use originals; cleaned episodes must contain only your approved cuts; unavailable requested versions must be reported.
-5. Listen around every splice and check the cleaned audio beginning and ending. Compare the removed duration with your selections and confirm the original is still playable.
-6. Restart Castwell while idle. Confirm show choices, favorites, played state, playback positions, transcripts, cut revisions, and prepared recordings remain available. Repeat the installation checker.
+1. Keep the original recording for comparison. Ads can vary by region, time and download. Include genuine host reads, unpaid parodies and an episode without commercials in your test set.
+2. Queue a mixed batch and verify that **Keep original** skips detection while **Remove ads** produces reviewable suggestions or a clear error.
+3. Compare the complete original with the proposals. Record missed ads, suggested cuts to the show, gaps and boundary errors. Check quiet passages as well as speech.
+4. Approve only the intended intervals, export and listen around every splice, including the opening and ending. Check the ZIP report and the preferred playback version on another device.
 
-For unattended removal, the current evidence is insufficient. The [matched model comparison](standardized-model-comparison-2026-10-08.md) and [policy pilot](policy-pilot-2026-10-09.md) include missed commercial speech and incorrectly selected editorial/parody speech. The v9 experiment was withheld because it introduced a commercial boundary regression. Qwen3.8 with v8 and manual approval remains the selected local setup. Speech gaps, music, blended promotions, jokes, and inaccurate timestamps all need listening judgment.
+## What has been validated
+
+The [December 12 Docker checks](evaluations/2026-12-12-home-docker.md) used a 24 GB RTX 3090 Ti. Two of four episodes met the five-minute goal. The two short episodes took 11:12 and 13:25 per audio hour. On the 79:55.01 development recording, fresh transcription, two classification passes and a preview render took **6:06.43**, equivalent to **4:35.11 per audio hour**. Review was ready after 5:14.28. Timing started on a ready server and excluded provisioning, startup, client network transfer, manual review and shutdown.
+
+The 18 proposed intervals preserved all 12 previously annotated protected passages, including the rutabaga parody. The contextual recommendation stayed and the standalone catalogue invitation was selected. Seven transcript gaps totaling 52.43 seconds still required listening. The goal of at most five audible ad seconds per hour with no show loss remains unverified.
+
+The [October Windows comparison](evaluations/2026-10-31-current-policy-cuda.md) used the same recording under different startup conditions. Docker proposed removing a 1.62-second ad ending the earlier run retained. The [July listening record](evaluations/2026-10-31-listening-corrections.md) covers two corrected v9 transitions. July v10 was deferred. The Docker checks used emulated mobile layouts and a second container client. A physical phone on home Wi-Fi remains a separate check.
 
 ## Backup and recovery
 
-Before upgrading, wait for the queue to become idle, stop Castwell, and copy the **entire data directory** to a private backup location. This includes `library.sqlite3`, any SQLite WAL files, originals, and cleaned media. Copy an external speech-model cache separately. Preserve the installed classifier model and runtime provenance so the same inference profile can be restored.
+Pause playback and let active jobs, transfers and feed refreshes finish. Use an unused filename in an existing private directory outside the checkout. On Windows, for example, substitute a path such as `D:\Backups\castwell-december.zip`. The destination filesystem needs hard links and enough free space for the full library plus a temporary database copy.
 
-Backups can contain premium feed addresses and private transcripts. Keep them private. Store a backup outside the live library and verify its files before relying on it. A database-only snapshot omits audio.
+```bash
+python scripts/home.py stop
+python scripts/home.py backup --output /private/path/castwell-december.zip
+python scripts/home.py start
+```
 
-Restore to the same absolute data-directory path because stored media paths are absolute. Keep the unsuccessful directory separately, stop the server, restore the full verified copy, and restart against it. Run the readiness checker before resuming batches. Do not downgrade code against an upgraded live database; use the code and complete backup from the same release.
+The backup command requires a stopped library. It mounts that volume read-only, checks every ZIP entry and runs a SQLite integrity check on a temporary copy. Record the printed SHA256 separately. This is an **unencrypted** archive that may contain private feed access tokens. Protect it accordingly. If updating, use `setup` in place of the final `start`.
 
-Interrupted jobs are retained for retry. A retry reuses completed recordings and valid transcripts rather than discarding them. Regenerating a transcript or redetecting advertisements is an explicit action and can take the same time as fresh processing. When only a feed item fails, check the batch result and retry that item; do not remove successful library records to rerun a batch.
+| Preserve | Why |
+| --- | --- |
+| `castwell-home_library` | The backup ZIP includes SQLite state, transcripts, history, originals and edited audio. A database-only copy omits recordings. |
+| `castwell-home_certificates` | Back up this volume separately. The ZIP excludes the private signing keys and site certificates. Protect this backup like a private key. |
+| [Private host configuration](home.md#manage-and-recover) | Retain the saved address, model paths and login files outside the project folder. |
+| `castwell-home_weights` and host model files | Preserve verified copies if you want to avoid downloading the models again. |
 
-## Deployment scope
+Keep the backup outside the live volumes. Never delete volumes as an update procedure or connect two servers to one library. After updating the project, use `python scripts/home.py setup` to rebuild with saved settings. Use `python scripts/home.py start` to restart an existing build.
 
-Run one Castwell worker per data directory on a local filesystem suitable for SQLite. Bind the app and model server to loopback. There is no login or account separation. The host allowlist and cross-origin request checks are useful protections for the local application; they do not supply authentication, TLS, or authorization for public hosting. A deployment shared beyond the trusted device requires separately configured authenticated private access and its own security review.
-
-Keep logs under `.local` and monitor free space before large downloads. RSS refresh is manual. No recurring feed polling, background purchase, or automatic paid-model fallback is enabled by these release steps.
+For recovery, stop the project and preserve the failed state separately. Check the archive SHA256 against your saved value. Extract a trusted backup into an empty staging volume with `library.sqlite3` at its root and files owned by UID/GID 10001. Verify the data using the matching application version on a separate Docker engine before replacing any volume. Keep the library at `/data` inside the container because media paths are absolute. Restore the private host configuration and certificate volume separately. Repeat the installation check before queuing new work. See [management commands](home.md#manage-and-recover) for credential rotation and troubleshooting.

@@ -14,14 +14,15 @@
   const CATALOGUE_PAGE_SIZE = 48;
   const state = {
     episodes: [], settings: {}, selected: new Set(), filter: 'all', search: '', detail: null,
-    cuts: [], cutsDirty: false, audioVersion: 'original', activeTab: 'transcript',
+    cuts: [], cutsDirty: false, cutEditToken: null, audioVersion: 'original', activeTab: 'transcript',
     listSignature: '', episodesETag: '', episodesPayload: null, transcriptSignature: '', cutsSignature: '', refreshBusy: false,
     detailRequest: 0, actionBusy: false, lastFocus: null, loaded: false,
     podcast: '', podcasts: [], visibleEpisodes: [], catalogueLimit: CATALOGUE_PAGE_SIZE, catalogueKey: '',
     featuredId: null, policyBusy: false, exportBusy: false,
     sort: 'newest', feeds: [], jobs: [], feedBusy: new Set(), feedRefreshRunning: false,
     waveform: null, waveformKey: '', waveformBusy: false, markStart: null,
-    pendingSeek: null, pendingPlay: false, playbackCuts: [], lastPositionSave: 0, lastPosition: null,
+    pendingSeek: null, pendingPlay: false, playbackCuts: [], lastPositionSave: 0, lastPosition: null, positionWrite: null,
+    cutPreview: null,
     transcriptVersion: 'original', cleanedTranscript: null, cleanedKey: '', cleanedBusy: false,
     modelPreparing: false, settingsLoaded: false, settingsBusy: false,
     revisions: [], progressWarning: false,
@@ -149,15 +150,28 @@
     const outside = count - matchingSelected;
     $('selection-count').textContent = `${count.toLocaleString()} episode${count === 1 ? '' : 's'} selected${outside > 0 ? ` · ${outside.toLocaleString()} outside current filters` : ''}`;
     const eligibleCount = preparationCandidates().length;
-    $('process-label').textContent = count ? `Prepare ${count.toLocaleString()} selected` : `Prepare all ${eligibleCount.toLocaleString()}`;
-    $('hero-process').replaceChildren(document.createTextNode(count ? `Prepare ${count.toLocaleString()} selected` : eligibleCount ? `Prepare ${eligibleCount.toLocaleString()} episodes` : state.episodes.length ? 'Episodes prepared' : 'Add your first podcast'), icon('arrow'));
+    const prepareLabel = count ? `Prepare ${count.toLocaleString()} selected` : eligibleCount ? `Prepare all ${eligibleCount.toLocaleString()}` : 'Prepare all';
+    $('process-label').textContent = prepareLabel;
+    $('batch-scope-note').textContent = count
+      ? 'Each episode uses its podcast’s ad preference when queued.'
+      : state.search || state.podcast || state.filter !== 'all'
+        ? 'Prepare all ignores filters. Use Select matching episodes to include only these results across all pages.'
+        : 'Selection includes matches on every page. Prepare all follows each podcast’s ad preference.';
+    const empty = !state.episodes.length;
+    visible('hero-upload', empty);
+    document.querySelector('.batch-selection-tools').hidden = empty;
+    visible('hero-process', empty || count || eligibleCount);
+    visible('process-button', Boolean(count || eligibleCount));
+    $('hero-process').classList.toggle('primary', empty);
+    $('hero-process').classList.toggle('subtle', !empty);
+    $('hero-process').replaceChildren(document.createTextNode(empty ? 'Add a podcast' : prepareLabel), icon('arrow'));
     const processable = eligibleCount > 0;
     $('process-button').disabled = state.actionBusy || (count === 0 && !processable);
     $('hero-process').disabled = state.actionBusy || (state.episodes.length > 0 && !processable && count === 0);
     for (const control of $('selection-bar').querySelectorAll('button, select')) control.disabled = state.actionBusy || state.policyBusy || state.exportBusy;
     $('select-visible').disabled = state.actionBusy || !state.visibleEpisodes.length;
     $('select-visible').setAttribute('aria-label', `Select all ${state.visibleEpisodes.length} matching episodes, including unloaded pages`);
-    $('select-failed').disabled = state.actionBusy || !state.episodes.some((episode) => ['error', 'cancelled'].includes(episode.status));
+    $('select-failed').disabled = state.actionBusy || !state.episodes.some((episode) => !episode.archived && ['error', 'cancelled'].includes(episode.status));
     visible('select-podcast', Boolean(state.podcast));
     $('select-podcast').disabled = state.actionBusy;
     $('batch-prepare').textContent = `Prepare ${count} selected`;
@@ -221,10 +235,16 @@
       progress.append(fill); article.append(progress);
       if (episode.played) content.append(el('span', 'played-label', 'Played'));
     }
-    const policy = el('span', `card-policy ${episode.ad_mode === 'keep' ? 'keep' : 'remove'}`, episode.ad_mode === 'keep' ? 'Original preference' : episode.has_cleaned ? 'Reviewed audio available' : 'Ads require review');
+    const policy = el('span', `card-policy ${episode.ad_mode === 'keep' ? 'keep' : 'remove'}`, audioLabel(episode));
     policy.title = episode.ad_mode === 'keep' ? 'This podcast keeps the original audio.' : 'Only saved, approved cuts are removed from rendered audio.';
     content.append(policy);
     return article;
+  }
+  function audioLabel(episode) {
+    if (episode.ad_mode === 'keep') return 'Keep original';
+    if (episode.preferred_version === 'cleaned') return 'Reviewed audio';
+    if (episode.status === 'review') return episode.has_cleaned ? 'Preview only · Needs review' : 'Ad review pending';
+    return episode.export_ready ? 'Original audio' : 'Remove ads after review';
   }
   function podcastFor(episode) {
     return state.podcasts.find((podcast) => podcast.id === episode?.podcast_id)
@@ -258,10 +278,12 @@
     $('podcast-ad-mode').value = podcast.ad_mode;
     $('podcast-ad-mode').disabled = state.policyBusy || state.actionBusy;
     $('podcast-prepare').disabled = state.policyBusy || state.actionBusy;
-    $('podcast-policy-note').textContent = podcast.ad_mode === 'keep' ? 'New preparation jobs download and transcribe this podcast. Preferred playback and exports use the original audio.' : 'New preparation jobs find suggested ads for review. Preferred playback uses cleaned audio when approved cuts have been rendered.';
+    $('podcast-policy-note').textContent = podcast.ad_mode === 'keep' ? 'New preparation jobs download and transcribe this podcast. Preferred playback and exports use the original audio.' : 'Prepare to find sponsor reads and standalone promos. Review the suggestions and export to use your edits for playback.';
   }
   function renderDiscovery() {
     const episodes = state.episodes.filter((episode) => !episode.archived);
+    // A fully archived library has no featured episode.
+    document.querySelector('.hero').hidden = state.episodes.length > 0 && !episodes.length;
     const latest = [...episodes].sort((a, b) => (Date.parse(b.published || b.created_at) || 0) - (Date.parse(a.published || a.created_at) || 0));
     const continuing = episodes.filter((episode) => episode.has_audio && !episode.played && seconds(episode.position) > 0).sort((a, b) => (Date.parse(b.last_played || b.updated_at) || 0) - (Date.parse(a.last_played || a.updated_at) || 0));
     const featured = continuing[0] || latest[0];
@@ -270,8 +292,8 @@
     if (featured) {
       $('hero-eyebrow').replaceChildren(icon('headphones'), document.createTextNode(continuing.length ? ' CONTINUE YOUR CONVERSATION' : ' YOUR NEXT GREAT LISTEN'));
       $('hero-title').textContent = featured.title || 'Your next episode';
-      $('hero-meta').textContent = [featured.podcast, duration(featured.duration), continuing.length ? `Resume at ${clock(featured.position)}` : date(featured.published), featured.ad_mode === 'keep' ? 'Original audio' : featured.has_cleaned ? 'Reviewed audio' : featured.status === 'review' ? 'Ad review pending' : ''].filter(Boolean).join(' · ');
-      $('hero-description').textContent = plainText(featured.description).slice(0, 210) || 'Settle into a good conversation. Your original audio and every listening decision stay in your library.';
+      $('hero-meta').textContent = [featured.podcast, duration(featured.duration), continuing.length ? `Resume at ${clock(featured.position)}` : date(featured.published), audioLabel(featured)].filter(Boolean).join(' · ');
+      $('hero-description').textContent = plainText(featured.description).slice(0, 210) || (featured.status === 'review' ? 'Open Ad review to check suggestions and export your listening copy.' : 'Choose how this podcast handles ads, then prepare an episode or a batch.');
       $('hero-feature-cover').replaceChildren(cover(featured));
       $('hero-detail').replaceChildren(icon(featured.has_audio ? 'play' : 'info'), document.createTextNode(continuing.length ? 'Continue listening' : featured.has_audio ? 'Listen now' : 'View episode'));
     }
@@ -291,7 +313,7 @@
       ['continue', 'Continue listening', 'Pick up where you left off', continuing],
       ['latest', 'Fresh in your library', 'New conversations to get into', latest],
       ['ready', 'Ready to listen', "Prepared using each podcast's preference", episodes.filter((episode) => episode.export_ready && !ACTIVE.has(episode.status))],
-      ['review', 'Your review queue', 'Choose which suggested ads to remove', episodes.filter((episode) => episode.status === 'review')],
+      ['review', 'Your review queue', 'Check the suggestions and save your decisions before rendering', episodes.filter((episode) => episode.status === 'review')],
     ];
     $('library-rails').replaceChildren(...definitions.filter((definition) => definition[3].length).map(([id, title, subtitle, items]) => {
       const section = el('section', `catalogue-section rail-${id}`);
@@ -377,7 +399,7 @@
     $('stat-ready').textContent = state.episodes.filter((item) => item.export_ready && !item.archived && !ACTIVE.has(item.status)).length.toLocaleString();
     $('stat-removed').textContent = `${Math.floor(seconds(stats.removed_seconds ?? state.episodes.reduce((sum, item) => sum + seconds(item.removed_seconds), 0)) / 60).toLocaleString()} min`;
     $('collection-count').textContent = `${count} episode${count === 1 ? '' : 's'}`;
-    const review = state.episodes.filter((item) => item.status === 'review').length;
+    const review = state.episodes.filter((item) => !item.archived && item.status === 'review').length;
     $('review-count').textContent = review;
     visible('review-count', review > 0);
   }
@@ -391,6 +413,7 @@
       state.episodes = payload.episodes || [];
       if (responses[1].status === 'fulfilled') state.podcasts = responses[1].value.podcasts || [];
       state.settings = { ...state.settings, ...payload.settings };
+      visible('home-source', Boolean(state.settings.home_server));
       state.loaded = true;
       for (const id of state.selected) if (!state.episodes.some((item) => item.id === id)) state.selected.delete(id);
       const signature = JSON.stringify([state.episodes, state.podcasts]);
@@ -548,9 +571,22 @@
   async function openDetail(id) {
     if (state.detail?.id === id) {
       state.lastFocus = document.activeElement;
+      // Pick up another device's progress on a deliberate reopen. Never move
+      // an active player, an unsaved seek or a playhead being used for review.
+      const audio = $('audio-player');
+      const shared = state.episodes.find((episode) => episode.id === id);
+      if (shared && !$('episode-dialog').open && audio.paused && audio.readyState >= 1 &&
+          !audio.seeking && state.pendingSeek === null && !state.positionWrite && state.lastPosition === Number(playhead().toFixed(2))) {
+        const target = state.audioVersion === 'cleaned' ? cleanTime(seconds(shared.position)) : seconds(shared.position);
+        if (Math.abs(audio.currentTime - target) > 0.01) {
+          audio.currentTime = target;
+          state.lastPosition = Number(playhead().toFixed(2));
+        }
+      }
       showDialog('episode-dialog'); updateMiniPlayer(); drawWaveform(); return;
     }
     if (state.cutsDirty && !window.confirm('Discard your unsaved cut changes and open another episode?')) return;
+    stopCutPreview();
     await persistPosition(true);
     state.lastFocus = document.activeElement;
     state.detail = state.episodes.find((episode) => episode.id === id) || { id };
@@ -561,7 +597,7 @@
     state.cutsSignature = '';
     state.waveform = null; state.waveformKey = ''; state.waveformBusy = false;
     state.markStart = null; state.revisions = [];
-    state.lastPosition = null; state.lastPositionSave = 0;
+    state.lastPosition = null; state.lastPositionSave = 0; state.positionWrite = null;
     state.pendingSeek = seconds(state.detail.position); state.pendingPlay = false;
     state.transcriptVersion = state.audioVersion;
     state.cleanedTranscript = null; state.cleanedKey = ''; state.cleanedBusy = false;
@@ -594,7 +630,7 @@
     $('detail-status').replaceChildren(statusBadge(episode));
     $('detail-ad-mode').value = episode.ad_mode || 'remove';
     $('detail-ad-mode').disabled = state.policyBusy || state.actionBusy || !podcastFor(episode);
-    $('detail-policy-note').textContent = episode.ad_mode === 'keep' ? 'Preparation and preferred playback keep original audio.' : 'Review suggested cuts before removing audio.';
+    $('detail-policy-note').textContent = episode.ad_mode === 'keep' ? 'Preparation and preferred playback keep original audio.' : state.settings.ai_policy === 'scene' && !state.settings.review_only ? 'Resolved cuts create a listening copy. Unresolved episodes keep their original audio.' : 'Review suggested cuts before removing audio.';
     $('detail-description').textContent = plainText(episode.description);
     visible('detail-description', Boolean(episode.description));
     if (episode.error) showError('detail-error', new Error(episode.error));
@@ -606,6 +642,7 @@
       $('detail-progress').textContent = `${status}${typeof episode.progress === 'string' && episode.progress ? ` · ${episode.progress}` : ''}. You can keep browsing while this runs.`;
     } else $('detail-progress').textContent = episode.progress || '';
     $('detail-process').disabled = busy || state.actionBusy;
+    visible('detail-download', !episode.has_audio);
     $('detail-download').disabled = busy || state.actionBusy || episode.has_audio;
     visible('detail-cancel', busy);
     $('detail-cancel').disabled = state.actionBusy;
@@ -620,23 +657,32 @@
     visible('download-decisions', episode.has_transcript || (episode.cuts || []).length > 0);
     $('transcript-version').options[1].disabled = !episode.has_cleaned;
     if (!episode.has_cleaned && state.transcriptVersion === 'cleaned') { state.transcriptVersion = 'original'; $('transcript-version').value = 'original'; }
-    $('mark-cut-start').disabled = busy || state.actionBusy || !episode.has_audio;
-    $('mark-cut-end').disabled = busy || state.actionBusy || state.markStart === null || !episode.has_audio;
     const processLabel = episode.status === 'error' ? 'Retry preparation' : episode.has_transcript ? 'Prepare again' : 'Prepare episode';
     $('detail-process').replaceChildren(icon('spark'), document.createTextNode(busy ? 'Preparing…' : processLabel));
     const usesAI = state.settings.ai_configured && !['heuristic', 'Local rules'].includes(state.settings.detector);
     const verifiedAI = usesAI && state.settings.ai_policy !== 'legacy';
-    $('detail-preparation-note').textContent = episode.ad_mode === 'keep' ? 'Download · Transcribe · Keep original audio' : usesAI ? 'Transcribe · Check ad context · Review suggested cuts' : 'Transcribe · Find ad cues · Review suggested cuts';
-    $('processing-method').textContent = `Transcription: Whisper ${state.settings.transcription_model || 'base'} · Ad detection: ${verifiedAI ? 'AI with two-pass verification' : usesAI ? 'contextual AI' : 'local rules; review suggestions carefully'}`;
+    const sceneAI = usesAI && state.settings.ai_policy === 'scene';
+    const fastAI = usesAI && state.settings.ai_policy === 'fast';
+    $('detail-preparation-note').textContent = episode.ad_mode === 'keep' ? 'Download · Transcribe · Keep original audio' : sceneAI ? 'Transcribe · Check ad context and cut boundaries · Prepare listening copy' : usesAI ? 'Transcribe · Check ad context · Review suggested cuts' : 'Transcribe · Find ad cues · Review suggested cuts';
+    $('processing-method').textContent = state.settings.home_server
+      ? episode.ad_mode === 'keep'
+        ? 'Whisper large-v3 transcribes this show on the server. Preparation skips ad detection.'
+        : 'Whisper large-v3 transcribes this show. Qwen3.8-27B suggests ads for you to review.'
+      : `Transcription: Whisper ${state.settings.transcription_model || 'base'} · Ad detection: ${fastAI ? 'experimental fast CUDA; review required' : sceneAI ? 'AI scene and endpoint checks' : verifiedAI ? 'AI with two-pass verification' : usesAI ? 'contextual AI' : 'local rules; review suggestions carefully'}`;
     visible('detail-redetect', episode.has_transcript);
     $('detail-redetect').disabled = busy || state.actionBusy;
     visible('detail-retranscribe', episode.has_transcript && episode.has_audio);
     $('detail-retranscribe').disabled = busy || state.actionBusy;
-    $('render-cuts').disabled = !episode.has_audio || busy || state.actionBusy;
-    $('save-cuts').disabled = busy || state.actionBusy;
-    $('add-cut').disabled = busy;
+    $('render-cuts').disabled = !episode.cut_edit_token || !episode.has_audio || busy || state.actionBusy;
+    $('confirm-coverage-review').disabled = !episode.coverage_review_token || busy || state.actionBusy || state.cutsDirty;
+    $('save-cuts').disabled = !episode.cut_edit_token || busy || state.actionBusy;
+    $('add-cut').disabled = !episode.cut_edit_token || busy || state.actionBusy;
+    $('cut-history-button').disabled = !episode.cut_edit_token || state.actionBusy;
     $('transcript-file').disabled = busy || state.actionBusy;
     if (!state.cutsDirty) {
+      // Background refreshes may update episode detail while a draft is open.
+      // Preserve the token for the exact decisions the listener started from.
+      state.cutEditToken = episode.cut_edit_token;
       const cuts = episode.cuts || [];
       const signature = JSON.stringify(cuts);
       if (signature !== state.cutsSignature || initial) {
@@ -648,6 +694,7 @@
     $('detail-cut-count').textContent = state.cuts.length;
     for (const input of $('cut-list').querySelectorAll('input, button')) input.disabled = busy || state.actionBusy || (input.classList.contains('button') && !episode.has_audio);
     updatePlayer();
+    updateMarkControls();
     renderTranscript();
     renderCutSummary();
     ensureWaveform();
@@ -708,6 +755,7 @@
     $('download-original').href = mediaURL(episode.id, 'original');
     const src = hasAudio ? mediaURL(episode.id, state.audioVersion) : '';
     if (audio.getAttribute('src') !== src) {
+      stopCutPreview();
       if (src) {
         if (state.pendingSeek === null) { state.pendingSeek = position; state.pendingPlay = playing; }
         state.playbackCuts = state.audioVersion === 'cleaned' ? mergedCuts() : [];
@@ -721,6 +769,7 @@
     return state.audioVersion === 'cleaned' ? originalTime(value, state.playbackCuts) : value;
   }
   function switchAudio(version) {
+    stopCutPreview();
     if (state.audioVersion === version || !state.detail) return;
     state.pendingSeek = playhead();
     state.pendingPlay = !$('audio-player').paused;
@@ -730,6 +779,7 @@
     updatePlayer(); renderTranscript(true); updateMiniPlayer();
   }
   function seek(time, original = false) {
+    stopCutPreview();
     const audio = $('audio-player');
     if (!state.detail?.has_audio) return;
     if (original && state.audioVersion !== 'original') {
@@ -741,6 +791,88 @@
       audio.play().catch(() => {});
     }
   }
+  function stopCutPreview(message = 'Preview stopped. Your listening position is unchanged.') {
+    const preview = state.cutPreview;
+    if (!preview) return;
+    state.cutPreview = null;
+    preview.events.abort();
+    window.clearTimeout(preview.timeout);
+    window.clearInterval(preview.timer);
+    preview.audio.pause();
+    preview.audio.removeAttribute('src');
+    preview.audio.load();
+    preview.audio.remove();
+    preview.button.setAttribute('aria-pressed', 'false');
+    if (document.activeElement === preview.stop) preview.button.focus({ preventScroll: true });
+    preview.stop.hidden = true;
+    preview.status.textContent = message;
+    updateMarkControls();
+    updateMiniPlayer();
+  }
+  function previewCutBoundary(cut, index, edge, button, stop, status) {
+    if (state.cutPreview?.button === button) { stopCutPreview(); return; }
+    stopCutPreview();
+    const boundary = Number(cut[edge]);
+    if (!state.detail?.has_audio || cut[edge] === null || !Number.isFinite(boundary) || boundary < 0) {
+      status.textContent = 'Enter a valid boundary before listening.';
+      return;
+    }
+    const audio = el('audio');
+    audio.id = 'cut-preview-audio';
+    audio.preload = 'metadata'; audio.hidden = true;
+    const preview = {
+      audio, boundary, start: Math.max(0, boundary - 3), end: boundary + 3,
+      episodeId: state.detail.id, button, stop, status, edge, index,
+      events: new AbortController(), timeout: null, timer: null, phase: '',
+    };
+    state.cutPreview = preview;
+    updateMarkControls();
+    // Auditions have their own original timeline; never remap the main player
+    // or persist the audition position as the listener's episode progress.
+    state.pendingPlay = false;
+    $('audio-player').pause();
+    audio.volume = $('audio-player').volume;
+    audio.muted = $('audio-player').muted;
+    audio.playbackRate = 1;
+    button.setAttribute('aria-pressed', 'true'); stop.hidden = false;
+    status.textContent = `Loading original audio around cut ${index + 1} ${edge} at ${clock(boundary)}…`;
+    const options = { signal: preview.events.signal };
+    const active = () => state.cutPreview === preview;
+    const fail = () => { if (active()) stopCutPreview('Could not play this preview. Try again or use the original episode player.'); };
+    const progress = () => {
+      if (!active()) return;
+      if (state.detail?.id !== preview.episodeId || !$('episode-dialog').open) { stopCutPreview(); return; }
+      if (audio.currentTime >= preview.end) { stopCutPreview('Preview finished. Your listening position is unchanged.'); return; }
+      if (audio.paused || audio.seeking) return;
+      const phase = audio.currentTime < boundary ? 'Before' : 'After';
+      if (preview.phase !== phase) {
+        preview.phase = phase;
+        status.textContent = `${phase} cut ${index + 1} ${edge} · Original audio ${clock(preview.start)} to ${clock(preview.end)} · Stops automatically.`;
+      }
+    };
+    audio.addEventListener('loadedmetadata', () => {
+      if (!active()) return;
+      if (!Number.isFinite(audio.duration) || audio.duration <= 0 || boundary > audio.duration) { fail(); return; }
+      preview.end = Math.min(audio.duration, preview.end);
+      const play = () => {
+        if (!active()) return;
+        audio.play().catch(fail);
+      };
+      audio.currentTime = preview.start;
+      if (audio.seeking) audio.addEventListener('seeked', play, { ...options, once: true });
+      else play();
+    }, { ...options, once: true });
+    audio.addEventListener('timeupdate', progress, options);
+    audio.addEventListener('playing', progress, options);
+    audio.addEventListener('ended', () => { if (active()) stopCutPreview('Preview finished. Your listening position is unchanged.'); }, options);
+    audio.addEventListener('error', fail, options);
+    // Check between coarse media timeupdate events, and cap stalled requests.
+    preview.timer = window.setInterval(progress, 40);
+    preview.timeout = window.setTimeout(fail, 30000);
+    status.parentElement.append(audio);
+    audio.src = mediaURL(preview.episodeId, 'original');
+    audio.load();
+  }
   function transcriptSegments() {
     const transcript = state.transcriptVersion === 'cleaned' ? state.cleanedTranscript : state.detail?.transcript;
     return Array.isArray(transcript) ? transcript : transcript?.segments || [];
@@ -749,7 +881,8 @@
     const show = Boolean(quality?.requires_review);
     visible('transcript-quality-notice', show);
     if (!show) return;
-    $('transcript-quality-message').textContent = quality.warning || 'Some original audio has no transcript text. Gaps can be silence, music, or missed speech. Listen before choosing cuts.';
+    const coverageCompletion = state.detail.ad_mode === 'remove' ? ' The original stays preferred, and this episode is excluded from the completed removal batch until coverage is resolved.' : ' Your Keep original choice still uses the complete original recording.';
+    $('transcript-quality-message').textContent = `${quality.warning || 'Some original audio has no transcript text. Gaps can be silence, music, or missed speech. Listen before choosing cuts.'}${coverageCompletion}`;
     const gaps = (Array.isArray(quality.gaps) ? quality.gaps : []).filter((gap) => Number.isFinite(gap.start) && Number.isFinite(gap.end) && gap.start >= 0 && gap.end > gap.start);
     const select = $('transcript-gap'), previous = select.value;
     select.replaceChildren(...gaps.map((gap) => new Option(`${clock(gap.start)} - ${clock(gap.end)} (original)`, String(gap.start))));
@@ -798,6 +931,7 @@
     if (state.transcriptVersion === 'cleaned' && state.cleanedBusy) { visible('transcript-empty', false); $('transcript-lines').textContent = 'Loading cleaned transcript…'; }
   }
   function switchTab(tab) {
+    if (tab !== 'cuts') stopCutPreview();
     state.activeTab = tab;
     for (const name of ['transcript', 'cuts']) {
       const active = name === tab;
@@ -809,6 +943,7 @@
   }
   function markCutsDirty() {
     state.cutsDirty = true;
+    $('confirm-coverage-review').disabled = true;
     renderCutSummary(); drawWaveform();
   }
   function setCutApproval(cut, approved) {
@@ -816,10 +951,25 @@
     cut.approved = approved;
     return changed;
   }
+  function individualReviewReason(cut) {
+    // Ignore floating point rounding at exactly one second, e.g. 0.14 to 1.14.
+    if (!state.settings.home_server || cut.source !== 'ai') return '';
+    if (Number.isFinite(cut.start) && Number.isFinite(cut.end) && cut.end > cut.start
+        && cut.end - cut.start < 1 - Number.EPSILON * cut.end) return 'Under 1 second';
+    // Keep ambiguous credits and show teasers out of bulk approval. A real paid
+    // pitch can use the same language, so leave the original suggestion intact.
+    const words = String(cut.text || '');
+    if (/\b(?:shout[ -]?out|special thanks|thank(?:s| you) to (?:our|my) (?:listeners|members|supporters|subscribers))\b/i.test(words)) return 'Possible acknowledgment';
+    if (/\b(?:premium (?:members?|subscribers?|supporters?|feed)|extended (?:content|episode)|bonus (?:episode|content)|members[ -]only)\b/i.test(words)) return 'Check for a show teaser or paid offer';
+    return '';
+  }
   function selectAllCuts(approved) {
     if (!state.detail || state.actionBusy || ACTIVE.has(state.detail.status)) return;
     let changed = false;
-    for (const cut of state.cuts) changed = setCutApproval(cut, approved) || changed;
+    for (const cut of state.cuts) {
+      if (approved && individualReviewReason(cut)) continue;
+      changed = setCutApproval(cut, approved) || changed;
+    }
     if (!changed) return;
     markCutsDirty();
     renderCuts();
@@ -828,17 +978,33 @@
     const approved = state.cuts.filter((cut) => cut.approved);
     const secondsRemoved = mergedCuts(state.cuts).reduce((sum, cut) => sum + cut.end - cut.start, 0);
     const busy = state.actionBusy || ACTIVE.has(state.detail?.status);
+    const individual = state.cuts.filter(individualReviewReason);
+    const remaining = individual.filter((cut) => !cut.approved).length;
     visible('cut-selection-controls', state.cuts.length > 0);
-    $('cut-selection-count').textContent = `${approved.length} of ${state.cuts.length} selected`;
-    $('select-all-cuts').disabled = busy || approved.length === state.cuts.length;
+    const counts = `${approved.length} of ${state.cuts.length} selected`;
+    if ($('cut-selection-count').textContent !== counts) $('cut-selection-count').textContent = counts;
+    const selectAll = $('select-all-cuts');
+    selectAll.disabled = busy || approved.length + remaining === state.cuts.length;
+    selectAll.textContent = individual.length ? 'Select eligible cuts' : 'Select all suggestions';
+    visible('short-cut-help', individual.length > 0);
+    if (individual.length) {
+      const help = `Bulk selection skips clips under 1 second and possible credits or member teasers. Listen and select each one individually or delete it. Awaiting individual review · ${remaining} of ${individual.length}.`;
+      if ($('short-cut-help').textContent !== help) $('short-cut-help').textContent = help;
+      selectAll.setAttribute('aria-describedby', 'short-cut-help');
+    } else selectAll.removeAttribute('aria-describedby');
     $('clear-cut-selection').disabled = busy || approved.length === 0;
-    $('cut-summary').textContent = `${approved.length} cut${approved.length === 1 ? '' : 's'} selected · ${clock(secondsRemoved)} to remove${state.cutsDirty ? ' · Unsaved changes' : ''}`;
+    const removal = secondsRemoved > 0 && secondsRemoved < 1 ? `${secondsRemoved.toFixed(2)}s` : clock(secondsRemoved);
+    $('cut-summary').textContent = `${approved.length} cut${approved.length === 1 ? '' : 's'} selected · ${removal} to remove${remaining ? ` · ${remaining} to review individually` : ''}${state.cutsDirty ? ' · Unsaved changes' : ''}`;
+    if (state.cutsDirty && state.cutEditToken !== state.detail?.cut_edit_token) {
+      $('cut-summary').textContent += ' · Episode changed elsewhere. Copy your draft before reloading.';
+    }
     $('save-cuts').textContent = state.cutsDirty ? 'Save changes' : 'Save cuts';
     $('detail-cut-count').textContent = state.cuts.length;
     drawWaveform();
   }
   function adjustCutBoundary(cut, key, value) {
     if (cut[key] === value) return;
+    stopCutPreview('Boundary changed. Hear it again before selecting this cut.');
     if ((cut.source && cut.source !== 'manual') || cut.verification) {
       if (!cut.manual_adjustment) {
         cut.detected_bounds = { start: cut.start, end: cut.end };
@@ -859,28 +1025,50 @@
       if (cut.detected_bounds) message += ` Detector evidence applies only to the original ${Number(cut.detected_bounds.start).toFixed(2)} - ${Number(cut.detected_bounds.end).toFixed(2)} seconds.`;
     } else if (cut.requires_review) {
       message = `Review required by detector - ${cut.approved ? 'selected by you' : 'listen before selecting'}.`;
+    } else if (cut.approval_metadata?.eligible && cut.requires_review === false) {
+      message = `Ad context and cut boundaries checked - ${cut.approved ? 'selected for removal' : 'awaiting your approval'}. Model agreement can still be wrong.`;
     } else if (cut.requires_review === false && cut.label === 'commercial' && Array.isArray(cut.verification) && cut.verification.length) {
       message = `Both model checks passed - ${cut.approved ? 'selected for removal' : 'awaiting your approval'}. Model agreement can still be wrong.`;
     } else {
       message = cut.source === 'manual' ? 'Manual selection - listen around both boundaries.' : 'Suggestion has no two-pass verification - listen before removing.';
     }
+    const caution = individualReviewReason(cut);
+    if (caution) {
+      const phrase = cut.text ? ` “${String(cut.text).slice(0, 100)}”` : '';
+      const instruction = cut.approved ? 'Selected individually.' : 'Listen and confirm individually. Bulk selection skips this cut.';
+      message = `${caution}.${phrase} ${instruction}${cut.manual_adjustment ? ' ' + message : ''}`;
+    }
     node.textContent = message;
-    node.classList.toggle('needs-review', Boolean(cut.requires_review || cut.manual_adjustment));
+    node.classList.toggle('needs-review', Boolean(caution || cut.requires_review || cut.manual_adjustment));
+  }
+  function renderConfidence(cut, node) {
+    const unscored = cut.confidence_kind === 'not_calibrated' || cut.approval_metadata?.confidence_kind === 'not_calibrated';
+    if (cut.source === 'manual') node.textContent = 'Manual cut';
+    else if (unscored || typeof cut.confidence !== 'number') {
+      node.textContent = 'Unscored';
+      node.title = 'The detector supplied no calibrated confidence score.';
+    } else {
+      node.textContent = `${cut.manual_adjustment ? 'Original ' : ''}Score ${cut.confidence.toFixed(2)}`;
+      node.title = 'This detector score does not measure accuracy or the probability of an ad.';
+    }
   }
   function renderCuts() {
+    stopCutPreview();
     const rows = state.cuts.map((cut, index) => {
       const row = el('div', `cut-row${cut.approved ? '' : ' unapproved'}`);
       const top = el('div', 'cut-top');
       const label = el('label', 'cut-toggle');
       const checkbox = el('input');
       const review = el('p', 'cut-review-status');
+      review.id = `cut-review-${index}`;
+      checkbox.setAttribute('aria-describedby', review.id);
+      row.classList.toggle('short-cut', Boolean(individualReviewReason(cut)));
       checkbox.type = 'checkbox';
       checkbox.checked = cut.approved;
       checkbox.addEventListener('change', () => { setCutApproval(cut, checkbox.checked); row.classList.toggle('unapproved', !cut.approved); renderCutReview(cut, review); markCutsDirty(); });
       label.append(checkbox, document.createTextNode(`Cut ${index + 1}`));
-      const confidence = typeof cut.confidence === 'number' ? `Score ${cut.confidence.toFixed(2)}` : 'Manual cut';
-      const confidenceLabel = el('span', 'cut-confidence', cut.source === 'manual' ? 'Manual cut' : `${cut.manual_adjustment ? 'Original ' : ''}${confidence}`);
-      confidenceLabel.title = 'Detector score, not measured accuracy or the probability that this is an ad.';
+      const confidenceLabel = el('span', 'cut-confidence');
+      renderConfidence(cut, confidenceLabel);
       const remove = el('button', 'icon-button');
       remove.setAttribute('aria-label', `Delete cut ${index + 1}`);
       remove.append(icon('trash'));
@@ -889,7 +1077,8 @@
       const changeBoundary = (key, value) => {
         adjustCutBoundary(cut, key, value);
         checkbox.checked = cut.approved;
-        confidenceLabel.textContent = cut.source === 'manual' ? 'Manual cut' : `${cut.manual_adjustment ? 'Original ' : ''}${confidence}`;
+        renderConfidence(cut, confidenceLabel);
+        row.classList.toggle('short-cut', Boolean(individualReviewReason(cut)));
         row.classList.toggle('unapproved', !cut.approved);
         renderCutReview(cut, review);
         markCutsDirty();
@@ -898,7 +1087,7 @@
       for (const key of ['start', 'end']) {
         const timeLabel = el('label', '', `${key === 'start' ? 'Start' : 'End'} · seconds`);
         const input = el('input');
-        input.type = 'number'; input.min = '0'; input.step = '0.01'; input.required = true;
+        input.type = 'number'; input.inputMode = 'decimal'; input.min = '0'; input.step = '0.01'; input.required = true;
         input.value = boundaryText(cut[key]);
         input.setAttribute('aria-label', `Cut ${index + 1} ${key} in seconds`);
         input.addEventListener('input', () => changeBoundary(key, input.value === '' ? null : Number(input.value)));
@@ -909,23 +1098,39 @@
         setTime.addEventListener('click', () => { changeBoundary(key, Number(playhead().toFixed(2))); input.value = boundaryText(cut[key]); });
         timeLabel.append(input, setTime); times.append(timeLabel);
       }
-      const preview = el('button', 'button subtle');
-      preview.append(icon('play'), document.createTextNode(' Preview'));
-      preview.setAttribute('aria-label', `Preview cut ${index + 1} in original audio`);
-      preview.disabled = !state.detail?.has_audio;
-      preview.addEventListener('click', () => seek(Math.max(0, seconds(cut.start) - 2), true));
-      times.append(preview);
+      const audition = el('div', 'cut-audition');
+      const auditionStatus = el('p', 'cut-audition-status');
+      auditionStatus.id = `cut-preview-status-${index}`;
+      auditionStatus.setAttribute('role', 'status');
+      auditionStatus.setAttribute('aria-atomic', 'true');
+      const stop = el('button', 'button subtle cut-preview-stop', 'Stop preview');
+      stop.type = 'button'; stop.hidden = true;
+      stop.setAttribute('aria-label', `Stop preview for cut ${index + 1}`);
+      stop.addEventListener('click', () => stopCutPreview());
+      for (const edge of ['start', 'end']) {
+        const preview = el('button', 'button subtle cut-preview-button');
+        preview.type = 'button'; preview.dataset.previewEdge = edge; preview.dataset.cutIndex = String(index);
+        preview.append(icon('play'), document.createTextNode(` Hear ${edge}`));
+        preview.setAttribute('aria-label', `Hear cut ${index + 1} ${edge} in original audio`);
+        preview.setAttribute('aria-describedby', `cut-preview-help ${auditionStatus.id}`);
+        preview.setAttribute('aria-pressed', 'false');
+        preview.disabled = !state.detail?.has_audio;
+        preview.addEventListener('click', () => previewCutBoundary(cut, index, edge, preview, stop, auditionStatus));
+        audition.append(preview);
+      }
+      audition.append(stop, auditionStatus);
       const reasonLabel = el('label', 'cut-reason-label', 'Reason');
       const reason = el('input'); reason.type = 'text'; reason.value = cut.reason || ''; reason.maxLength = 2000;
       reason.setAttribute('aria-label', `Reason for cut ${index + 1}`);
       reason.addEventListener('input', () => { cut.reason = reason.value; markCutsDirty(); });
       reasonLabel.append(reason);
       renderCutReview(cut, review);
-      row.append(top, review, times, reasonLabel);
+      row.append(top, review, times, audition, reasonLabel);
       return row;
     });
     $('cut-list').replaceChildren(...rows);
     visible('cuts-empty', !rows.length);
+    updateMarkControls();
     renderCutSummary();
   }
   function validateCuts() {
@@ -935,15 +1140,18 @@
     }
     return state.cuts.map((cut) => ({ ...cut, start: Number(cut.start), end: Number(cut.end), approved: Boolean(cut.approved), confidence: Number.isFinite(cut.confidence) ? cut.confidence : 1, reason: cut.reason || 'Manual cut', source: cut.source || 'manual' }));
   }
-  async function saveCuts(silent = false) {
-    const cuts = validateCuts();
-    const result = await api(episodeURL(state.detail.id, '/cuts'), { method: 'POST', body: { cuts } });
+  async function writeCuts(path, body, token) {
+    if (!token) throw new Error('Wait for this episode to finish loading before editing cuts.');
+    const result = await api(path, { method: 'POST', headers: { 'X-Castwell-Cut-Token': token }, body });
+    state.detailRequest++;
     state.cutsDirty = false;
     state.cutsSignature = '';
     state.cleanedKey = ''; state.cleanedTranscript = null;
-    if (result.id || result.episode) state.detail = result.episode || result;
-    else state.detail.cuts = cuts;
+    state.detail = result.episode || result;
     renderDetail();
+  }
+  async function saveCuts(silent = false) {
+    await writeCuts(episodeURL(state.detail.id, '/cuts'), { cuts: validateCuts() }, state.cutEditToken);
     if (!$('cut-history').hidden) loadCutHistory();
     if (!silent) toast('Cuts saved. Export cleaned audio to apply them.');
   }
@@ -953,6 +1161,13 @@
     setActionBusy(true);
     try {
       if (action === 'save') await saveCuts();
+      if (action === 'coverage-review') {
+        if (!state.detail?.coverage_review_token || state.cutsDirty) throw new Error('Save your cut changes before confirming coverage.');
+        const result = await api(episodeURL(state.detail.id, '/coverage-review'), { method: 'POST', body: { reviewed: true, review_token: state.detail.coverage_review_token } });
+        state.detail = result.episode || result;
+        renderDetail();
+        toast('Coverage review recorded. Export cleaned audio when your cuts are ready.');
+      }
       if (action === 'render') {
         await saveCuts(true);
         await api(episodeURL(state.detail.id, '/render'), { method: 'POST', body: {} });
@@ -1034,14 +1249,19 @@
     if ((!force && (now - state.lastPositionSave < 5000 || audio.paused)) || state.lastPosition === position) return;
     const id = state.detail.id;
     state.lastPositionSave = now; state.lastPosition = position;
+    const write = state.positionWrite = Symbol();
     try {
       await api(episodeURL(id, '/state'), { method: 'PATCH', body: { position }, keepalive: force });
+      if (state.detail?.id !== id || state.positionWrite !== write) return;
       const episode = state.episodes.find((item) => item.id === id);
       if (episode) episode.position = position;
-      if (state.detail?.id === id) state.detail.position = position;
+      state.detail.position = position;
     } catch (error) {
+      if (state.detail?.id !== id || state.positionWrite !== write) return;
       state.lastPosition = null;
       if (!state.progressWarning) { state.progressWarning = true; toast(`Playback progress could not be saved. ${error.message}`, true); }
+    } finally {
+      if (state.positionWrite === write) state.positionWrite = null;
     }
   }
   function updateMiniPlayer() {
@@ -1076,18 +1296,20 @@
   }
   if ('mediaSession' in navigator) {
     const handlers = {
-      play: () => $('audio-player').play().catch(() => {}), pause: () => $('audio-player').pause(),
+      play: () => { stopCutPreview(); $('audio-player').play().catch(() => {}); }, pause: () => { stopCutPreview(); $('audio-player').pause(); },
       seekbackward: (event) => skipAudio(-(event.seekOffset || 15)), seekforward: (event) => skipAudio(event.seekOffset || 15),
-      seekto: (event) => { if (Number.isFinite(event.seekTime)) { $('audio-player').currentTime = event.seekTime; persistPosition(true); } },
+      seekto: (event) => { if (Number.isFinite(event.seekTime)) { stopCutPreview(); $('audio-player').currentTime = event.seekTime; persistPosition(true); } },
     };
     for (const [action, handler] of Object.entries(handlers)) { try { navigator.mediaSession.setActionHandler(action, handler); } catch (_) {} }
   }
   function togglePlayback() {
+    if (state.cutPreview) { stopCutPreview(); return; }
     const audio = $('audio-player');
     if (!state.detail?.has_audio) return;
     if (audio.paused) audio.play().catch((error) => toast(`Couldn’t play audio. ${error.message}`, true)); else audio.pause();
   }
   function skipAudio(delta) {
+    stopCutPreview();
     const audio = $('audio-player');
     if (!state.detail?.has_audio) return;
     audio.currentTime = Math.max(0, Math.min(Number.isFinite(audio.duration) ? audio.duration : Infinity, audio.currentTime + delta));
@@ -1105,8 +1327,15 @@
       visible('queue-panel', state.jobs.length > 0);
       if (active.length && !state.lastQueueActive) $('queue-panel').open = true;
       state.lastQueueActive = active.length;
-      $('queue-title').textContent = active.length ? 'Preparing your next listen' : 'Preparation needs attention';
-      $('queue-count').textContent = active.length ? `${active.length} active` : `${state.jobs.length} episode${state.jobs.length === 1 ? '' : 's'}`;
+      $('queue-title').textContent = active.length ? 'Preparation queue' : 'Preparation needs attention';
+      const waiting = active.filter((job) => job.status === 'queued').length;
+      const running = active.length - waiting;
+      const counts = [running && `${running} running`, waiting && `${waiting} waiting`, attention.length && `${attention.length} to retry`].filter(Boolean).join(' · ');
+      if ($('queue-count').textContent !== counts) $('queue-count').textContent = counts;
+      visible('queue-help', true);
+      $('queue-help').textContent = active.length
+        ? 'Keep the server awake. You can close this tab while episodes run one at a time. Check Needs review for ad suggestions.'
+        : 'Retry a cancelled or failed episode, or use Select failures to retry a batch.';
       $('queue-panel').classList.toggle('idle', !active.length);
       const signature = JSON.stringify(state.jobs);
       if (signature === state.jobsSignature) return;
@@ -1121,6 +1350,7 @@
         if (ACTIVE.has(job.status) || ['error', 'cancelled'].includes(job.status)) {
           const activeJob = ACTIVE.has(job.status);
           const action = el('button', 'button subtle', activeJob ? 'Cancel' : 'Retry');
+          action.setAttribute('aria-label', `${action.textContent} preparation for ${job.title || 'episode'}`);
           action.addEventListener('click', async () => {
             action.disabled = true;
             try {
@@ -1135,6 +1365,7 @@
       }));
     } catch (error) {
       visible('queue-panel', true);
+      visible('queue-help', false);
       $('queue-title').textContent = 'Queue status temporarily unavailable';
       $('queue-count').textContent = 'Retrying automatically';
       showError('queue-error', new Error(error.message));
@@ -1198,14 +1429,21 @@
     canvas.setAttribute('aria-valuetext', `${clock(time)} of ${clock(total)}`);
   }
   function updateMarkControls() {
-    $('mark-cut-end').disabled = state.markStart === null || !state.detail?.has_audio || ACTIVE.has(state.detail?.status);
+    const previewing = Boolean(state.cutPreview);
+    const unavailable = previewing || state.actionBusy || !state.detail?.cut_edit_token || !state.detail?.has_audio || ACTIVE.has(state.detail?.status);
+    const help = previewing ? 'Stop the preview to use the episode playhead.' : '';
+    for (const button of [$('mark-cut-start'), $('mark-cut-end'), ...$('cut-list').querySelectorAll('.set-playhead')]) {
+      button.disabled = unavailable || (button.id === 'mark-cut-end' && state.markStart === null);
+      button.title = help;
+    }
     $('mark-cut-start').textContent = state.markStart === null ? 'Mark start' : 'Reset start';
-    $('mark-cut-label').textContent = state.markStart === null ? 'Mark an ad while listening.' : `Starts at ${clock(state.markStart)} · mark the end next.`;
+    $('mark-cut-label').textContent = help || (state.markStart === null ? 'Mark an ad while listening.' : `Starts at ${clock(state.markStart)} · mark the end next.`);
     drawWaveform();
   }
   async function loadCutHistory() {
     if (!state.detail) return;
     const id = state.detail.id;
+    const token = state.cutEditToken;
     visible('cut-history', true); $('cut-history').textContent = 'Loading saved revisions…';
     try {
       const result = await api(episodeURL(id, '/revisions'));
@@ -1221,14 +1459,16 @@
         const restore = el('button', 'text-button', 'Restore');
         restore.disabled = ACTIVE.has(state.detail.status);
         restore.addEventListener('click', async () => {
+          if (state.actionBusy || state.detail?.id !== id) return;
           if (!window.confirm('Restore this saved cut revision? Current cuts will be replaced, and you can export a new cleaned audio copy.')) return;
+          setActionBusy(true);
           restore.disabled = true;
           try {
-            await api(episodeURL(id, `/revisions/${encodeURIComponent(revision.id)}/restore`), { method: 'POST', body: {} });
-            state.cutsDirty = false; state.cutsSignature = ''; state.cleanedKey = ''; state.cleanedTranscript = null;
+            await writeCuts(episodeURL(id, `/revisions/${encodeURIComponent(revision.id)}/restore`), {}, token);
             await refreshLibrary(); await loadCutHistory();
             toast('Cut revision restored. Export cleaned audio to apply it.');
           } catch (error) { showError('detail-error', error); restore.disabled = false; }
+          finally { setActionBusy(false); }
         });
         row.append(label, restore); $('cut-history').append(row);
       }
@@ -1319,7 +1559,7 @@
     try {
       const result = await api('/api/audio', { method: 'POST', body });
       $('upload-dialog').close(); $('upload-form').reset();
-      toast('Audio added. Prepare the episode to transcribe it and find ads.');
+      toast('Audio added. Choose Prepare episode to transcribe it.');
       await refreshLibrary(); const episode = result.episode || result;
       if (episode.id) await openDetail(episode.id);
     } catch (error) { showError('upload-error', error); }
@@ -1341,32 +1581,84 @@
     } catch (error) { showError('opml-error', error); }
     finally { $('opml-submit').disabled = false; $('opml-submit').textContent = 'Import subscriptions'; }
   }
-  const settingFields = { transcription_model: 'setting-model', language: 'setting-language', detector: 'setting-detector', auto_approve_threshold: 'setting-threshold', review_only: 'setting-review-only', ai_base_url: 'setting-ai-base', ai_model: 'setting-ai-model', ai_reasoning: 'setting-ai-reasoning' };
+  const settingFields = { transcription_model: 'setting-model', transcription_batch_size: 'setting-batch-size', language: 'setting-language', detector: 'setting-detector', ai_policy: 'setting-ai-policy', auto_approve_threshold: 'setting-threshold', review_only: 'setting-review-only', ai_base_url: 'setting-ai-base', ai_model: 'setting-ai-model', ai_reasoning: 'setting-ai-reasoning' };
+  function updateDetectionPolicyControls() {
+    const policy = $('setting-ai-policy').value, fast = policy === 'fast';
+    $('detection-policy-help').textContent = fast
+      ? 'Experimental fast CUDA reads the whole episode, then checks the words at commercial boundaries. It uses its own reasoning settings. Review and save the result before exporting, even if no ads are suggested. A speech batch size of 8 is a starting point for a 24 GB GPU; speed and accuracy still need validation.'
+      : policy === 'legacy'
+        ? 'Legacy AI detection can miss ads or flag conversation. Review suggestions carefully.'
+        : policy === 'scene'
+          ? 'Local AI checks ad scenes, their exact endpoints, and word alignment. With approval off, resolved cuts are selected automatically. Unresolved episodes retain their original audio and stay out of the completed removal batch. Detection can still make mistakes.'
+          : 'Contextual AI checks each suggestion in two passes. Disagreements and uncertain boundaries need review. Detection can still miss ads or flag conversation.';
+    const review = $('setting-review-only'), reasoning = $('setting-ai-reasoning');
+    if (fast) {
+      if (review.dataset.beforeFast === undefined) review.dataset.beforeFast = String(review.checked);
+      if (reasoning.dataset.beforeFast === undefined) reasoning.dataset.beforeFast = String(reasoning.checked);
+      review.checked = true;
+      reasoning.checked = false;
+    } else if (review.dataset.beforeFast !== undefined) {
+      review.checked = review.dataset.beforeFast === 'true';
+      reasoning.checked = reasoning.dataset.beforeFast === 'true';
+      delete review.dataset.beforeFast;
+      delete reasoning.dataset.beforeFast;
+    }
+    review.disabled = fast || Boolean(state.settings.home_server);
+    review.title = fast ? 'Experimental analysis requires saved manual review.' : '';
+    reasoning.disabled = fast || policy === 'scene' || Boolean(state.settings.home_server) || (state.settings.env_overrides || []).includes('ai_reasoning');
+    reasoning.title = fast ? 'Whole-episode review and boundary checks use their own fixed reasoning budgets.'
+      : policy === 'scene' ? 'This detector uses fixed reasoning budgets for each stage.' : '';
+  }
   async function openSettings() {
+    visible('settings-loading', true);
+    visible('settings-controls', false);
+    visible('diagnostics', false);
     showDialog('settings-dialog'); showError('settings-error', null); $('save-settings').disabled = true;
     try {
       const settings = await api('/api/settings');
       state.settings = { ...state.settings, ...settings }; state.settingsLoaded = true;
-      const defaults = { transcription_model: 'base', language: '', detector: 'auto', auto_approve_threshold: 0.9, review_only: true, ai_base_url: '', ai_model: '', ai_reasoning: false };
+      const home = Boolean(settings.home_server);
+      $('settings-dialog').classList.toggle('home-settings', home);
+      visible('home-model-summary', home);
+      for (const group of $('settings-controls').querySelectorAll('[data-provider-settings]')) group.hidden = home;
+      const defaults = { transcription_model: 'base', transcription_batch_size: 1, language: '', detector: 'auto', ai_policy: 'verified', auto_approve_threshold: 0.9, review_only: true, ai_base_url: '', ai_model: '', ai_reasoning: false };
+      delete $('setting-review-only').dataset.beforeFast;
+      delete $('setting-ai-reasoning').dataset.beforeFast;
       for (const [key, id] of Object.entries(settingFields)) {
         const input = $(id), value = settings[key] ?? defaults[key];
         if (input.type === 'checkbox') input.checked = Boolean(value);
         else {
-          if (input.tagName === 'SELECT' && ![...input.options].some((option) => option.value === String(value))) input.add(new Option(String(value), String(value)));
+          if (input.tagName === 'SELECT' && ![...input.options].some((option) => option.value === String(value))) {
+            const label = settings.home_server && key === 'transcription_model' ? 'Large v3 · on home server' : String(value);
+            input.add(new Option(label, String(value)));
+          }
           input.value = value;
         }
-        input.disabled = (settings.env_overrides || []).includes(key);
+        const managed = home && !['language', 'transcription_batch_size'].includes(key);
+        input.disabled = managed || (settings.env_overrides || []).includes(key);
         input.title = input.disabled ? 'Set by the server environment' : '';
+      }
+      for (const option of $('setting-ai-policy').options) {
+        option.disabled = Array.isArray(settings.ai_policy_options) && !settings.ai_policy_options.includes(option.value);
       }
       $('ai-key-status').textContent = settings.key_configured ? 'An API key is securely configured on the server.' : 'No server API key configured. Local AI servers may not need one. For a hosted service, set CASTWELL_AI_KEY in the server environment.';
       $('ai-configured-indicator').textContent = settings.ai_base_url && settings.ai_model ? 'Connected settings' : 'Optional';
-      $('detection-policy-help').textContent = settings.ai_policy === 'legacy'
-        ? 'This server uses legacy AI detection. Review suggestions carefully: detection can miss ads or flag conversation.'
-        : 'Contextual AI checks each suggestion in two passes. Disagreements and uncertain boundaries need review. Detection can still miss ads or flag conversation.';
-      $('settings-overrides').textContent = settings.env_overrides?.length ? 'Some settings are managed by the server environment.' : 'Settings are stored locally on this server.';
+      updateDetectionPolicyControls();
+      $('settings-overrides').textContent = settings.home_server ? 'Shared settings apply to every device on this server.'
+        : settings.env_overrides?.length ? 'Some settings are managed by the server environment.' : 'Settings are stored locally on this server.';
+      visible('prepare-model', !home);
+      $('prepare-model').disabled = home || state.modelPreparing;
+      $('test-classifier').disabled = home;
+      if (home) {
+        $('ai-key-status').textContent = 'Qwen runs locally on your home server. No API key is needed.';
+        $('model-status').textContent = 'Whisper large v3 is installed on your home server.';
+      }
+      visible('settings-loading', false);
+      visible('settings-controls', true);
+      visible('diagnostics', true);
       $('save-settings').disabled = false;
-      await Promise.allSettled([loadDiagnostics(), pollModelStatus()]);
-    } catch (error) { showError('settings-error', error); }
+      await Promise.allSettled(home ? [loadDiagnostics()] : [loadDiagnostics(), pollModelStatus()]);
+    } catch (error) { visible('settings-loading', false); showError('settings-error', error); }
   }
   async function saveSettings(showToast = true) {
     if (!$('settings-form').reportValidity()) throw new Error('Check the highlighted settings before continuing.');
@@ -1377,18 +1669,41 @@
     }
     const result = await api('/api/settings', { method: 'PATCH', body: changes });
     state.settings = { ...state.settings, ...(result.settings || result) };
-    if (showToast) toast('Settings saved. They’ll apply to the next processing job.');
+    updateDetectionPolicyControls();
+    if (showToast && state.settings.home_server) $('settings-overrides').textContent = 'Saved for all devices. Existing transcripts are unchanged.';
+    else if (showToast) toast('Settings saved. They’ll apply to the next processing job.');
     renderDetail(); return result;
+  }
+  function diagnosticDetail(check) {
+    if (!state.settings.home_server) return check.detail;
+    if (check.status === 'ok') {
+      if (check.id === 'classifier') return 'Local Qwen is configured. Prepare an episode to test ad detection.';
+      if (check.id === 'gpu') return 'CUDA is available for transcription and speech detection.';
+      return check.detail;
+    }
+    // The managed service supplies its own binaries, models and classifier.
+    switch (check.id) {
+      case 'ffmpeg':
+      case 'ffprobe':
+      case 'transcription': return 'A required component is missing. Rebuild Castwell on the Docker host.';
+      case 'model': return 'Speech model files are missing. Run setup again on the Docker host.';
+      case 'gpu': return 'CUDA is unavailable. Check the NVIDIA driver and Docker GPU access on the server.';
+      case 'classifier': return 'The local ad detector is unavailable. Check the server configuration and restart Castwell.';
+      case 'classifier_transport': return 'The connection is unencrypted. Check that the server uses only the managed local detector.';
+      case 'settings': return 'Invalid processing settings. Check the server configuration and saved settings.';
+      default: return check.detail;
+    }
   }
   async function loadDiagnostics() {
     $('refresh-diagnostics').disabled = true;
+    $('diagnostics-list').textContent = 'Checking the server…';
     try {
       const result = await api('/api/diagnostics');
       $('diagnostics-list').replaceChildren(...(result.checks || []).map((check) => {
         const item = el('div', `diagnostic ${check.status}`);
         const mark = el('span', 'diagnostic-mark', check.status === 'ok' ? '✓' : '!');
         mark.setAttribute('aria-label', check.status);
-        const content = el('div'); content.append(el('strong', '', check.label), el('p', '', check.detail));
+        const content = el('div'); content.append(el('strong', '', check.label), el('p', '', diagnosticDetail(check)));
         item.append(mark, content); return item;
       }));
     } catch (error) { $('diagnostics-list').textContent = error.message; }
@@ -1419,7 +1734,7 @@
     try { await api('/api/feeds/refresh', { method: 'POST', body: {} }); state.feedRefreshRunning = true; await pollFeedRefresh(); }
     catch (error) { state.feedRefreshRunning = false; renderFeeds(); showError('subscriptions-error', error); }
   });
-  $('upload-button').addEventListener('click', () => { showError('upload-error', null); showDialog('upload-dialog'); });
+  for (const id of ['upload-button', 'hero-upload']) $(id).addEventListener('click', () => { showError('upload-error', null); showDialog('upload-dialog'); });
   $('upload-form').addEventListener('submit', uploadAudio);
   $('import-opml-button').addEventListener('click', () => { showError('opml-error', null); visible('opml-result', false); showDialog('opml-dialog'); });
   $('opml-form').addEventListener('submit', importOPML);
@@ -1484,7 +1799,7 @@
   $('mini-back').addEventListener('click', () => skipAudio(-15));
   $('mini-toggle').addEventListener('click', togglePlayback);
   $('mini-open').addEventListener('click', () => { if (state.detail) openDetail(state.detail.id); });
-  $('mini-dismiss').addEventListener('click', async () => { $('audio-player').pause(); await persistPosition(true); $('audio-player').removeAttribute('src'); $('audio-player').load(); state.detail = null; state.detailRequest++; updateMiniPlayer(); });
+  $('mini-dismiss').addEventListener('click', async () => { stopCutPreview(); $('audio-player').pause(); await persistPosition(true); $('audio-player').removeAttribute('src'); $('audio-player').load(); state.detail = null; state.detailRequest++; updateMiniPlayer(); });
   try { const savedSpeed = localStorage.getItem('castwell.playbackSpeed') ?? localStorage.getItem('podgrab.playbackSpeed'); if ([...$('playback-speed').options].some((option) => option.value === savedSpeed)) $('playback-speed').value = savedSpeed; }
   catch (_) { /* Private browsing can disable storage. */ }
   $('playback-speed').addEventListener('change', () => { $('audio-player').playbackRate = Number($('playback-speed').value); try { localStorage.setItem('castwell.playbackSpeed', $('playback-speed').value); } catch (_) {} });
@@ -1507,6 +1822,10 @@
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.target.closest('input, textarea, select, button, a, audio, summary, [contenteditable=true], [role=tab], .episode-rail, .podcast-rail') || [...document.querySelectorAll('dialog[open]')].some((dialog) => dialog.id !== 'episode-dialog') || !state.detail?.has_audio) return;
     if (event.code === 'Space') { event.preventDefault(); togglePlayback(); }
     else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); skipAudio(event.key === 'ArrowLeft' ? -15 : 15); }
+  });
+  $('setting-ai-policy').addEventListener('change', updateDetectionPolicyControls);
+  $('settings-form').addEventListener('input', () => {
+    if (state.settings.home_server) $('settings-overrides').textContent = 'Unsaved changes. Saving updates every device.';
   });
   $('settings-form').addEventListener('submit', async (event) => {
     event.preventDefault(); $('save-settings').disabled = true; showError('settings-error', null);
@@ -1560,6 +1879,7 @@
   $('close-detail').addEventListener('click', closeDetail);
   $('episode-dialog').addEventListener('cancel', (event) => { event.preventDefault(); closeDetail(); });
   $('episode-dialog').addEventListener('close', () => {
+    stopCutPreview();
     persistPosition(true);
     updateMiniPlayer();
     state.lastFocus?.focus();
@@ -1574,6 +1894,7 @@
   $('detail-retranscribe').addEventListener('click', () => detailAction('retranscribe'));
   $('save-cuts').addEventListener('click', () => detailAction('save'));
   $('render-cuts').addEventListener('click', () => detailAction('render'));
+  $('confirm-coverage-review').addEventListener('click', () => detailAction('coverage-review'));
   $('select-all-cuts').addEventListener('click', () => selectAllCuts(true));
   $('clear-cut-selection').addEventListener('click', () => selectAllCuts(false));
   $('add-cut').addEventListener('click', () => {
@@ -1603,7 +1924,11 @@
   $('audio-player').addEventListener('loadedmetadata', () => {
     const audio = $('audio-player');
     if (state.pendingSeek !== null) {
+      // A passive resume or timeline switch must not overwrite another device's
+      // progress when this tab is hidden. A cleaned seek can land past a cut.
+      const passive = state.lastPosition === null || state.lastPosition === Number(state.pendingSeek.toFixed(2));
       audio.currentTime = Math.min(Number.isFinite(audio.duration) ? audio.duration : Infinity, state.audioVersion === 'cleaned' ? cleanTime(state.pendingSeek) : state.pendingSeek);
+      if (passive) state.lastPosition = Number(playhead().toFixed(2));
       state.pendingSeek = null;
     }
     audio.playbackRate = Number($('playback-speed').value) || 1;
@@ -1611,7 +1936,8 @@
     drawWaveform();
   });
   $('audio-player').addEventListener('pause', () => { persistPosition(true); updateMiniPlayer(); });
-  $('audio-player').addEventListener('play', updateMiniPlayer);
+  $('audio-player').addEventListener('play', () => { stopCutPreview(); updateMiniPlayer(); });
+  $('audio-player').addEventListener('seeking', () => stopCutPreview());
   $('audio-player').addEventListener('ended', () => {
     if (state.detail) updateEpisodeState(state.detail.id, { played: true, position: seconds(state.detail.duration) }).catch((error) => toast(error.message, true));
   });
@@ -1619,5 +1945,5 @@
   $('episodes').replaceChildren(...Array.from({ length: 4 }, () => el('div', 'loading-card')));
   refreshLibrary();
   window.setInterval(() => { if (!document.hidden && !state.actionBusy) refreshLibrary(); }, 3500);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshLibrary(); else persistPosition(true); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshLibrary(); else { stopCutPreview(); persistPosition(true); } });
 })();

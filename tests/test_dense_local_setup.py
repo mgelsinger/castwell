@@ -200,6 +200,43 @@ def test_launcher_parses_without_executing_it():
 
 
 @pytest.mark.skipif(not POWERSHELL, reason="PowerShell is unavailable")
+def test_classifier_launcher_parses_without_execution():
+    scripts = [ROOT / "scripts" / name for name in ("start_qwen38_dense_local.ps1",)]
+    paths = ",".join("'" + str(path).replace("'", "''") + "'" for path in scripts)
+    result = powershell(f"foreach($p in @({paths})) {{$e=$null; $t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$t,[ref]$e); if($e.Count){{$e | Out-String | Write-Error; exit 1}}}}")
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(not POWERSHELL, reason="PowerShell is unavailable")
+@pytest.mark.parametrize('extra,context', [('', '32768'), ('-Context 8192', '8192')])
+def test_qwen38_defaults_match_measured_native_profile_without_loading_model(tmp_path, extra, context):
+    model = tmp_path / "model with spaces.gguf"
+    binary = tmp_path / "server with spaces.exe"
+    model.write_bytes(b"mock model")
+    binary.write_bytes(b"mock runtime")
+    quoted = lambda value: "'" + str(value).replace("'", "''") + "'"
+    launcher = ROOT / "scripts/start_qwen38_dense_local.ps1"
+    result = powershell(f"""
+$ErrorActionPreference='Stop'
+function Get-Item {{ param($LiteralPath) [pscustomobject]@{{Length=17106775008}} }}
+function Get-FileHash {{ param($LiteralPath,$Algorithm)
+    $hash=if($LiteralPath -eq {quoted(model)}){{'7e78da5d7e3ae28d178121f58646953305f3e5bd3cb46f4a75584e8b6c6fe169'}}else{{'7b886298b688509ced3e92b420edd57dd3d665da72c1fc207d7a537be5870352'}}
+    [pscustomobject]@{{Hash=$hash}}
+}}
+function Start-Process {{ throw 'The validation check must not launch anything' }}
+& {quoted(launcher)} -Model {quoted(model)} -ServerBinary {quoted(binary)} -ValidateOnly {extra} | ConvertTo-Json -Depth 5 -Compress
+""")
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    arguments = data["Arguments"]
+    assert data["StartsServer"] is False
+    expected = {"--n-gpu-layers": "all", "--fit": "off", "--reasoning": "off", "--reasoning-budget": "0",
+                "--n-predict": "2048", "--temp": "0.7", "--top-p": "0.8", "--presence-penalty": "0",
+                "--sleep-idle-seconds": "1", "--host": "127.0.0.1", "--ctx-size": context}
+    assert all(arguments[arguments.index(name) + 1] == value for name, value in expected.items())
+
+
+@pytest.mark.skipif(not POWERSHELL, reason="PowerShell is unavailable")
 @pytest.mark.parametrize("extra,mode,budget", [("", "on", "1024"), ("-NoThinking -ReasoningBudget 7000", "off", "0")])
 def test_launcher_validation_resolves_dense_profile_without_starting_process(tmp_path, extra, mode, budget):
     model = tmp_path / "model with spaces.gguf"

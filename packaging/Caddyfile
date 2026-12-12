@@ -1,0 +1,26 @@
+{
+	admin off
+	persist_config off
+	skip_install_trust
+	auto_https disable_redirects
+	default_sni {$HOME_IP}
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://{$HOME_IP}:8843 {
+	tls internal
+	header {
+		?Cache-Control "private, no-store"
+		Referrer-Policy "same-origin"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+	}
+	basic_auth {
+		import /run/secrets/login
+	}
+	reverse_proxy 127.0.0.1:8000 {
+		header_up -Authorization
+	}
+}
