@@ -358,6 +358,15 @@ class Library:
                              sort_keys=True, separators=(',', ':'))
         return hashlib.sha256(encoded.encode('utf-8')).hexdigest()
 
+    def cut_edit_token(self, episode):
+        """Bind an edit to its source and decisions, independent of playback and favorites."""
+        evidence = {'episode_id': episode['id'], 'original': self._original_version(episode),
+                    'duration': episode['duration'], 'transcript': episode.get('transcript_version'),
+                    'cuts': episode['cuts'], 'analysis_done': episode.get('analysis_done'),
+                    'analysis_profile': episode.get('analysis_profile')}
+        encoded = json.dumps(evidence, sort_keys=True, separators=(',', ':'))
+        return hashlib.sha256(encoded.encode('utf-8')).hexdigest()
+
     def coverage_review_current(self, episode):
         review = episode.get('coverage_review')
         return bool(isinstance(review, dict) and review.get('listener_reported_listening') is True
@@ -692,6 +701,7 @@ class Library:
                                'warning': 'Transcript timestamps could not be checked. Review the original audio or regenerate the transcript before trusting ad coverage.'}
                 transcript = dict(transcript, quality=quality)
             result.update(transcript=transcript, cuts=episode['cuts'])
+            result['cut_edit_token'] = self.cut_edit_token(episode)
             result['coverage_review_token'] = self.coverage_review_token(episode)
             result['coverage_review_acknowledged'] = self.coverage_review_current(episode)
         return result

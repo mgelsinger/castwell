@@ -1,0 +1,71 @@
+name: castwell-home
+
+services:
+  gateway:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    user: "10001:10001"
+    restart: unless-stopped
+    ports:
+      - "${CASTWELL_HOME_IP:?Run scripts/home.py setup}:${CASTWELL_HOME_PORT:-8843}:8843/tcp"
+    environment:
+      HOME_IP: ${CASTWELL_HOME_IP:?Run scripts/home.py setup}
+    secrets: [login]
+    volumes:
+      - ./packaging/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+  castwell:
+    build:
+      context: .
+      target: home
+    image: castwell:home
+    init: true
+    restart: unless-stopped
+    network_mode: service:gateway
+    gpus: all
+    environment:
+      CASTWELL_ALLOWED_HOSTS: ${CASTWELL_HOME_IP:?Run scripts/home.py setup}
+    volumes:
+      - library:/data
+      - weights:/models:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=3g
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    healthcheck:
+      start_period: 5m
+      interval: 15s
+    stop_grace_period: 55s
+
+  prepare:
+    image: castwell:home
+    command: ["--prepare"]
+    profiles: [setup]
+    network_mode: none
+    healthcheck: { disable: true }
+    volumes:
+      - weights:/models
+      - type: bind
+        source: ${CASTWELL_GGUF:-./.local/models/qwen3.8-27b/Qwen3.8-27B-Q4_K_M.gguf}
+        target: /input/qwen.gguf
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${CASTWELL_WHISPER:-./.local/models/whisper/models--Systran--faster-whisper-large-v3/snapshots/edaa852ec7e145841d8ffdb056a99866b5f0a478}
+        target: /input/large-v3
+        read_only: true
+        bind: { create_host_path: false }
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+secrets:
+  login:
+    file: ${CASTWELL_LOGIN_FILE:?Run scripts/home.py setup}
+volumes:
+  library:
+  weights:
+  certificates:

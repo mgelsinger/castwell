@@ -44,6 +44,62 @@ def acknowledge(client, token=None, **values):
     return client.post('/api/episodes/episode/coverage-review', json={'reviewed': True, 'review_token': token, **values})
 
 
+def test_cut_and_restore_protect_newer_edits_without_blocking_playback(app_case):
+    app, client, original, transcript = app_case
+    path = '/api/episodes/episode'
+    first = client.get(path).json()
+    token = first['cut_edit_token']
+    assert len(token) == 64 and 'cut_edit_token' not in client.get('/api/episodes').json()['episodes'][0]
+    headers = {'X-Castwell-Cut-Token': token}
+    assert client.patch(path + '/state', json={'position': 5, 'favorite': True}).is_success
+    saved = client.post(path + '/cuts', headers=headers, json={'cuts': [{'start': 8, 'end': 10}]})
+    assert saved.status_code == 200
+    newer = saved.json()
+    assert newer['cut_edit_token'] != token and newer['position'] == 5 and newer['favorite']
+    history = client.get(path + '/revisions').json()['revisions']
+    restore = path + f"/revisions/{history[0]['id']}/restore"
+    for response in (client.post(path + '/cuts', headers=headers, json={'cuts': []}),
+                     client.post(restore, headers=headers)):
+        assert response.status_code == 409 and 'Nothing was overwritten' in response.json()['detail']
+    assert client.get(path + '/revisions').json()['revisions'] == history
+    assert client.get(path).json() == newer
+    restored = client.post(restore, headers={'X-Castwell-Cut-Token': newer['cut_edit_token']})
+    assert restored.status_code == 200 and restored.json()['cuts'][0]['start'] == first['cuts'][0]['start']
+    assert restored.json()['cut_edit_token'] != newer['cut_edit_token']
+
+
+@pytest.mark.parametrize('change', ['audio', 'transcript'])
+def test_changed_source_blocks_stale_cut_edits_even_when_saved_cuts_match(app_case, change):
+    app, client, original, transcript = app_case
+    path = '/api/episodes/episode'
+    first = client.get(path).json()
+    headers = {'X-Castwell-Cut-Token': first['cut_edit_token']}
+    revision = app.state.library.save_revision('episode', [], 'Another edit')
+    if change == 'audio':
+        original.write_bytes(b'a different recording')
+    else:
+        transcript['segments'][0]['text'] = 'A different introduction.'
+        app.state.library.update('episode', transcript=transcript)
+    current = client.get(path).json()
+    assert current['cuts'] == first['cuts'] and current['cut_edit_token'] != first['cut_edit_token']
+    assert client.post(path + '/cuts', headers=headers, json={'cuts': []}).status_code == 409
+    assert client.post(path + f"/revisions/{revision['id']}/restore", headers=headers).status_code == 409
+    assert client.get(path).json() == current
+
+
+def test_only_absent_token_allows_unconditional_legacy_cut_writes(app_case):
+    app, client, original, transcript = app_case
+    path = '/api/episodes/episode'
+    name = 'X-Castwell-Cut-Token'
+    token = client.get(path).json()['cut_edit_token']
+    for headers in ({name: ''}, {name: 'malformed'}, [(name, token), (name, token)]):
+        assert client.post(path + '/cuts', headers=headers, json={'cuts': []}).status_code == 409
+    assert app.state.library.revisions('episode') == []
+    assert client.post(path + '/cuts', json={'cuts': []}).status_code == 200
+    revision = app.state.library.revisions('episode')[0]
+    assert client.post(path + f"/revisions/{revision['id']}/restore").status_code == 200
+
+
 def test_explicit_review_preserves_evidence_and_requires_a_separate_render(app_case, monkeypatch):
     app, client, original, transcript = app_case
     render = Mock()

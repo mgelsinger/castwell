@@ -244,10 +244,21 @@ def create_app(data_dir=None):
     async def processing_error(request, exc):
         return JSONResponse({'detail': str(exc)}, status_code=400)
 
-    def ensure_idle(episode_id):
-        library.get(episode_id)
+    def idle_episode(episode_id):
+        record = library.get(episode_id)
         if episode_id in jobs.pending:
             raise HTTPException(409, 'This episode is processing. Wait for it to finish.')
+        return record
+
+    def editable_episode(episode_id, request):
+        # Check within the same jobs.lock as the write. Legacy API clients can
+        # omit the token, but a stale, empty or duplicate token must fail closed.
+        record = idle_episode(episode_id)
+        supplied = request.headers.getlist('x-castwell-cut-token')
+        if supplied and supplied != [library.cut_edit_token(record)]:
+            raise HTTPException(409, 'The cuts, recording or transcript changed since you opened this edit. '
+                                     'Nothing was overwritten. Copy any draft changes before reloading the episode.')
+        return record
 
     def batch_response(results):
         response = {name: sum(item['status'] == name for item in results)
@@ -263,6 +274,11 @@ def create_app(data_dir=None):
             except KeyError:
                 results.append({'episode_id': episode_id, 'status': 'failed', 'detail': 'Episode not found'})
         return records, results
+
+    @app.get('/api/live', status_code=204)
+    async def live():
+        # Classifier checks hold the queue lock for the duration of inference.
+        return Response(status_code=204)
 
     @app.get('/api/health')
     def health():
@@ -519,10 +535,9 @@ def create_app(data_dir=None):
         return {'revisions': library.revisions(episode_id)}
 
     @app.post('/api/episodes/{episode_id}/revisions/{revision_id}/restore')
-    def restore_revision(episode_id: str, revision_id: str):
+    def restore_revision(episode_id: str, revision_id: str, request: Request):
         with jobs.lock:
-            ensure_idle(episode_id)
-            record = library.get(episode_id)
+            record = editable_episode(episode_id, request)
             cuts = processing.validate_cuts(library.revision(episode_id, revision_id)['cuts'], record['duration'])
             library.save_revision(episode_id, record['cuts'], 'Before restoring an earlier edit')
             library.update(episode_id, cuts=cuts, cleaned=None, cleaned_duration=0, removed_seconds=0, analysis_done=True, pending_job=None, status='review', error=None, progress='Earlier cuts restored. Export to apply them.')
@@ -664,10 +679,9 @@ def create_app(data_dir=None):
         return queue_selection(body.ids, 'process', retry=True)
 
     @app.post('/api/episodes/{episode_id}/cuts')
-    def save_cuts(episode_id: str, body: CutsRequest):
+    def save_cuts(episode_id: str, body: CutsRequest, request: Request):
         with jobs.lock:
-            ensure_idle(episode_id)
-            record = library.get(episode_id)
+            record = editable_episode(episode_id, request)
             if record['duration'] <= 0:
                 raise ValueError('Download this episode before adding cuts')
             cuts = processing.validate_cuts(body.cuts, record['duration'])
@@ -690,8 +704,7 @@ def create_app(data_dir=None):
         if body.reviewed is not True:
             raise ValueError('Confirm that you listened and addressed any missed advertisements before resolving coverage.')
         with jobs.lock:
-            ensure_idle(episode_id)
-            record = library.get(episode_id)
+            record = idle_episode(episode_id)
             if record['status'] in ACTIVE_STATUSES:
                 raise HTTPException(409, 'This episode is processing. Wait for it to finish.')
             current = library.coverage_review_token(record)
@@ -705,8 +718,7 @@ def create_app(data_dir=None):
     @app.post('/api/episodes/{episode_id}/transcript')
     def import_transcript(episode_id: str, body: dict):
         with jobs.lock:
-            ensure_idle(episode_id)
-            record = library.get(episode_id)
+            record = idle_episode(episode_id)
             transcript = processing.validate_transcript(body, record['duration'] or None)
             if record['cuts']:
                 library.save_revision(episode_id, record['cuts'], 'Before replacing the transcript')

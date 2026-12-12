@@ -354,8 +354,8 @@ def _local_address(address: str) -> bool:
         return False
 
 
-def install_local_processing_guards(classifier_address: str | None = None, *, reviewed_qwen=False) -> None:
-    """Desktop jobs cannot initiate weight downloads or call a remote provider."""
+def install_local_processing_guards(classifier_address: str | None = None, *, reviewed_qwen=False, home=False) -> None:
+    """Managed jobs cannot initiate weight downloads or call a remote provider."""
     from . import config, processing
     if getattr(processing.transcribe, "_desktop_guard", False):
         return
@@ -369,6 +369,13 @@ def install_local_processing_guards(classifier_address: str | None = None, *, re
 
     def desktop_settings(self):
         values = original_get(self)
+        if home:
+            values.update(home_server=True, review_only=True, ai_policy="fast", ai_policy_options=["fast"],
+                          detector="ai", ai_reasoning=False, auto_approve_threshold=0.90)
+            values["env_overrides"].extend(["detector", "auto_approve_threshold"])
+            if "transcription_batch_size" not in self.library.get_settings():
+                values["transcription_batch_size"] = 8
+            return values
         values.update(ai_policy="scene" if reviewed_qwen and classifier_address else "verified", auto_approve_threshold=0.90)
         if reviewed_qwen and classifier_address:
             saved = self.library.get_settings()
@@ -396,6 +403,10 @@ def install_local_processing_guards(classifier_address: str | None = None, *, re
         # Environment profile fields are session choices, not a replacement for
         # an existing API configuration saved in this user's library.
         selected = dict(values)
+        if home:
+            blocked = set(selected) - {"language", "transcription_batch_size"}
+            if blocked:
+                raise ValueError("The home server manages the local CUDA models and manual review settings.")
         local_policy = selected.get("ai_policy") if reviewed_qwen and classifier_address else None
         if local_policy is not None and local_policy not in {"scene", "fast"}:
             raise ValueError("This local Qwen profile supports scene review or experimental fast review.")
@@ -419,6 +430,8 @@ def install_local_processing_guards(classifier_address: str | None = None, *, re
 
     def local_detect(transcript, detector="auto", *, config=None, **kwargs):
         selected = dict(config or {})
+        if home and (detector == "heuristic" or selected.get("ai_policy") != "fast"):
+            raise processing.ProcessingError("Use the home server's local fast classifier to prepare this recording.")
         address = selected.get("ai_base_url", os.environ.get("CASTWELL_AI_BASE_URL", ""))
         if selected.get("ai_key", os.environ.get("CASTWELL_AI_KEY", "")):
             raise processing.ProcessingError("This desktop profile does not use API keys.")
@@ -586,6 +599,28 @@ def is_reviewed_qwen(path: Path) -> bool:
         return False
 
 
+def classifier_command(binary, model, port, *, reviewed_qwen):
+    """Use the same llama.cpp context, sleep and inference defaults on both hosts."""
+    command = [str(binary), "--model", str(model), "--alias", "castwell-local", "--offline",
+               "--host", "127.0.0.1", "--port", str(port), "--ctx-size", "32768" if reviewed_qwen else "8192",
+               "--n-gpu-layers", "all", "--fit", "off", "--parallel", "1", "--verbosity", "4",
+               "--sleep-idle-seconds", "1"]
+    if reviewed_qwen:
+        command += ["--batch-size", "512", "--ubatch-size", "128", "--flash-attn", "on",
+                    "--jinja", "--reasoning", "off", "--reasoning-format", "deepseek",
+                    "--reasoning-budget", "0", "--n-predict", "2048",
+                    "--temp", "0.7", "--top-p", "0.8", "--top-k", "20", "--min-p", "0",
+                    "--presence-penalty", "0", "--repeat-penalty", "1.0", "--seed", "42"]
+    return command
+
+
+def verify_gpu_offload(log):
+    matches = re.findall(r"offloaded\s+(\d+)\s*/\s*(\d+)\s+layers\s+to\s+GPU", log, re.IGNORECASE)
+    if not matches or int(matches[-1][0]) != int(matches[-1][1]) or int(matches[-1][0]) < 1:
+        raise DesktopError("The selected classifier did not offload all layers to NVIDIA CUDA. Choose a smaller GGUF or free GPU memory. CPU fallback is disabled.")
+    return int(matches[-1][0])
+
+
 class DesktopController:
     """Testable lifecycle independent of Tk's event loop."""
 
@@ -746,9 +781,7 @@ class DesktopController:
             with path.open("rb") as source:
                 source.seek(max(self.model_log_offset, path.stat().st_size - 2 * 1024**2))
                 log = source.read().decode("utf-8", errors="replace")
-            matches = re.findall(r"offloaded\s+(\d+)\s*/\s*(\d+)\s+layers\s+to\s+GPU", log, re.IGNORECASE)
-            if not matches or int(matches[-1][0]) != int(matches[-1][1]) or int(matches[-1][0]) < 1:
-                raise DesktopError("The selected classifier did not offload all layers to NVIDIA CUDA. Choose a smaller GGUF or free GPU memory. CPU fallback is disabled.")
+            verify_gpu_offload(log)
         except OSError:
             raise DesktopError("Could not verify classifier CUDA offload. See runtime/classifier.log.") from None
 
@@ -776,20 +809,7 @@ class DesktopController:
                 if self.model_port == self.port:
                     self.model_port = available_port(0)
                 model = native_paths()["llama"]
-                context_size = "32768" if self.reviewed_qwen else "8192"
-                command = [str(model), "--model", str(selected), "--alias", "castwell-local", "--offline",
-                           "--host", "127.0.0.1", "--port", str(self.model_port), "--ctx-size", context_size,
-                           "--n-gpu-layers", "all", "--fit", "off", "--parallel", "1", "--verbosity", "4",
-                           "--sleep-idle-seconds", "1"]
-                if self.reviewed_qwen:
-                    # Match the tested all-GPU context capacity. Each detection
-                    # policy sends its own bounded reasoning/output profile;
-                    # these server defaults do not change saved user choices.
-                    command += ["--batch-size", "512", "--ubatch-size", "128", "--flash-attn", "on",
-                                "--jinja", "--reasoning", "off", "--reasoning-format", "deepseek",
-                                "--reasoning-budget", "0", "--n-predict", "2048",
-                                "--temp", "0.7", "--top-p", "0.8", "--top-k", "20", "--min-p", "0",
-                                "--presence-penalty", "0", "--repeat-penalty", "1.0", "--seed", "42"]
+                command = classifier_command(model, selected, self.model_port, reviewed_qwen=self.reviewed_qwen)
                 log_path = self.runtime / "classifier.log"
                 self.model_log_offset = log_path.stat().st_size if log_path.exists() else 0
                 self.model_process = self._launch(command, "classifier.log")

@@ -45,3 +45,36 @@ body{background:radial-gradient(ellipse at 70% 0,#1b2e2d44,transparent 45%),var(
 .cut-audition{display:flex;flex-wrap:wrap;align-items:center;gap:9px;margin:12px 0 15px}.cut-audition .button{font-size:11px;min-height:36px;padding:8px 12px}.cut-preview-button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:#263a2b}.cut-preview-stop{margin-left:auto}.cut-audition-status{flex-basis:100%;font-size:11px;line-height:1.6;color:#b9cdbe;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.cut-audition-status:empty{display:none}@media(max-width:660px){.cut-audition{gap:8px}.cut-audition .button{font-size:11px;min-height:40px;padding:9px 11px}.cut-audition-status{font-size:10px}.cut-preview-stop{margin-left:0}}
 /* Keep focused or scrolled cut controls above the sticky export actions. */
 .episode-dialog{scroll-padding-bottom:8rem}.cut-row button,.cut-row input,.cut-audition-status{scroll-margin-block:12px}
+/* Feed titles, filenames and links can arrive without any word breaks. */
+.detail-heading,.detail-description,.hero-copy,.card-title,.podcast-panel-info,.subscription-info,.transcript-line p,.batch-result-row,.notice{overflow-wrap:anywhere}
+@media(max-width:900px),(pointer:coarse){
+  .mini-player{bottom:calc(12px + env(safe-area-inset-bottom));gap:6px;padding:8px 10px}
+  .mini-player .icon-button,.mini-player #mini-dismiss,.mini-player #mini-back{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;font-size:12px}
+  .mini-episode{min-height:44px}
+  .mini-episode>span:last-child{font-size:10px}
+  .has-mini-player .main{padding-bottom:calc(108px + env(safe-area-inset-bottom))}
+  .has-mini-player .toasts{bottom:calc(100px + env(safe-area-inset-bottom))}
+  .header-actions .button,.sidebar #sidebar-settings,dialog .icon-button,.playback-tools .text-button{min-width:44px;min-height:44px}
+  .add-menu button,.audio-tabs button,.playback-tools select,.cut-toggle,.cut-footer .button{min-height:40px}
+  .playback-tools .text-button,.audio-tabs button,.audio-download-actions .text-button{font-size:12px}
+  .playback-tools>div{gap:10px}
+  .player-heading,.playback-tools{flex-wrap:wrap}
+  .audio-download-actions{margin-left:auto}
+  .audio-download-actions a{min-height:36px}
+  .audio-download-actions .icon{display:inline}
+  .cut-times{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cut-times label,.cut-reason-label,.cut-times .set-playhead{font-size:11px}
+  .cut-times .set-playhead{min-height:36px}
+  .settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .settings-group{min-width:0}
+  .settings-grid .field-label{min-width:0}
+  .settings-dialog input:is([type=text],[type=url],[type=number]),.cut-row input:is([type=text],[type=number]),.import-dialog input[type=url],.collection-tools .search-field input,.transcript-tools input{font-size:16px}
+}
+@media(max-width:660px){
+  .sidebar .brand{margin:0}
+  .settings-grid{grid-template-columns:minmax(0,1fr)}
+  .mini-player{padding:8px;gap:4px}
+  .mini-episode>span:first-child{font-size:12px}
+  .episode-dialog{scroll-padding-top:64px}
+  .episode-dialog .detail-topline{position:sticky;top:-20px;z-index:2;background:#121c22;padding:8px 0;margin-top:-12px;margin-bottom:9px}
+}

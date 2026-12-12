@@ -233,6 +233,19 @@ The downloaded recording's measured duration takes precedence over an RSS estima
 
 ## Docker
 
+### Use one GPU PC from your home devices
+
+The [home server](docs/home.md) runs Whisper large-v3 and the local Qwen3.8 classifier on one NVIDIA PC. Phones, tablets and laptops share one password-protected HTTPS site, queue, playback history and set of edits. This is a separate, initially empty library. It uses the same fast two-pass policy and requires manual review. The browser needs no GPU. Start with the [model and certificate setup](docs/home.md), then run the following with your PC's own private IPv4 address.
+
+```bash
+python scripts/home.py setup --ip 192.168.1.25
+python scripts/home.py status
+```
+
+Only the HTTPS gateway is published. The default home port is 8843. Keep the PC awake, Docker running and this port off the public internet. Pause before changing devices. Reopen the episode after the library refreshes to resume. Stale cut saves and history restores from the browser are rejected, preserving the local draft.
+
+### Local-only Docker
+
 The NVIDIA CUDA image includes CUDA 12, cuDNN 9, FFmpeg, and GPU speech dependencies. It requires an NVIDIA GPU, compatible host driver, Docker Compose with GPU support, and NVIDIA Container Toolkit on Linux. It runs as an unprivileged user and keeps recordings and speech models in separate volumes.
 
 ```bash

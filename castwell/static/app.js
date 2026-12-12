@@ -14,14 +14,14 @@
   const CATALOGUE_PAGE_SIZE = 48;
   const state = {
     episodes: [], settings: {}, selected: new Set(), filter: 'all', search: '', detail: null,
-    cuts: [], cutsDirty: false, audioVersion: 'original', activeTab: 'transcript',
+    cuts: [], cutsDirty: false, cutEditToken: null, audioVersion: 'original', activeTab: 'transcript',
     listSignature: '', episodesETag: '', episodesPayload: null, transcriptSignature: '', cutsSignature: '', refreshBusy: false,
     detailRequest: 0, actionBusy: false, lastFocus: null, loaded: false,
     podcast: '', podcasts: [], visibleEpisodes: [], catalogueLimit: CATALOGUE_PAGE_SIZE, catalogueKey: '',
     featuredId: null, policyBusy: false, exportBusy: false,
     sort: 'newest', feeds: [], jobs: [], feedBusy: new Set(), feedRefreshRunning: false,
     waveform: null, waveformKey: '', waveformBusy: false, markStart: null,
-    pendingSeek: null, pendingPlay: false, playbackCuts: [], lastPositionSave: 0, lastPosition: null,
+    pendingSeek: null, pendingPlay: false, playbackCuts: [], lastPositionSave: 0, lastPosition: null, positionWrite: null,
     cutPreview: null,
     transcriptVersion: 'original', cleanedTranscript: null, cleanedKey: '', cleanedBusy: false,
     modelPreparing: false, settingsLoaded: false, settingsBusy: false,
@@ -392,6 +392,7 @@
       state.episodes = payload.episodes || [];
       if (responses[1].status === 'fulfilled') state.podcasts = responses[1].value.podcasts || [];
       state.settings = { ...state.settings, ...payload.settings };
+      visible('home-source', Boolean(state.settings.home_server));
       state.loaded = true;
       for (const id of state.selected) if (!state.episodes.some((item) => item.id === id)) state.selected.delete(id);
       const signature = JSON.stringify([state.episodes, state.podcasts]);
@@ -549,6 +550,18 @@
   async function openDetail(id) {
     if (state.detail?.id === id) {
       state.lastFocus = document.activeElement;
+      // Pick up another device's progress on a deliberate reopen. Never move
+      // an active player, an unsaved seek or a playhead being used for review.
+      const audio = $('audio-player');
+      const shared = state.episodes.find((episode) => episode.id === id);
+      if (shared && !$('episode-dialog').open && audio.paused && audio.readyState >= 1 &&
+          !audio.seeking && state.pendingSeek === null && !state.positionWrite && state.lastPosition === Number(playhead().toFixed(2))) {
+        const target = state.audioVersion === 'cleaned' ? cleanTime(seconds(shared.position)) : seconds(shared.position);
+        if (Math.abs(audio.currentTime - target) > 0.01) {
+          audio.currentTime = target;
+          state.lastPosition = Number(playhead().toFixed(2));
+        }
+      }
       showDialog('episode-dialog'); updateMiniPlayer(); drawWaveform(); return;
     }
     if (state.cutsDirty && !window.confirm('Discard your unsaved cut changes and open another episode?')) return;
@@ -563,7 +576,7 @@
     state.cutsSignature = '';
     state.waveform = null; state.waveformKey = ''; state.waveformBusy = false;
     state.markStart = null; state.revisions = [];
-    state.lastPosition = null; state.lastPositionSave = 0;
+    state.lastPosition = null; state.lastPositionSave = 0; state.positionWrite = null;
     state.pendingSeek = seconds(state.detail.position); state.pendingPlay = false;
     state.transcriptVersion = state.audioVersion;
     state.cleanedTranscript = null; state.cleanedKey = ''; state.cleanedBusy = false;
@@ -634,12 +647,16 @@
     $('detail-redetect').disabled = busy || state.actionBusy;
     visible('detail-retranscribe', episode.has_transcript && episode.has_audio);
     $('detail-retranscribe').disabled = busy || state.actionBusy;
-    $('render-cuts').disabled = !episode.has_audio || busy || state.actionBusy;
+    $('render-cuts').disabled = !episode.cut_edit_token || !episode.has_audio || busy || state.actionBusy;
     $('confirm-coverage-review').disabled = !episode.coverage_review_token || busy || state.actionBusy || state.cutsDirty;
-    $('save-cuts').disabled = busy || state.actionBusy;
-    $('add-cut').disabled = busy;
+    $('save-cuts').disabled = !episode.cut_edit_token || busy || state.actionBusy;
+    $('add-cut').disabled = !episode.cut_edit_token || busy || state.actionBusy;
+    $('cut-history-button').disabled = !episode.cut_edit_token || state.actionBusy;
     $('transcript-file').disabled = busy || state.actionBusy;
     if (!state.cutsDirty) {
+      // Background refreshes may update episode detail while a draft is open.
+      // Preserve the token for the exact decisions the listener started from.
+      state.cutEditToken = episode.cut_edit_token;
       const cuts = episode.cuts || [];
       const signature = JSON.stringify(cuts);
       if (signature !== state.cutsSignature || initial) {
@@ -925,6 +942,9 @@
     $('select-all-cuts').disabled = busy || approved.length === state.cuts.length;
     $('clear-cut-selection').disabled = busy || approved.length === 0;
     $('cut-summary').textContent = `${approved.length} cut${approved.length === 1 ? '' : 's'} selected · ${clock(secondsRemoved)} to remove${state.cutsDirty ? ' · Unsaved changes' : ''}`;
+    if (state.cutsDirty && state.cutEditToken !== state.detail?.cut_edit_token) {
+      $('cut-summary').textContent += ' · Episode changed elsewhere. Copy your draft before reloading.';
+    }
     $('save-cuts').textContent = state.cutsDirty ? 'Save changes' : 'Save cuts';
     $('detail-cut-count').textContent = state.cuts.length;
     drawWaveform();
@@ -994,7 +1014,7 @@
       for (const key of ['start', 'end']) {
         const timeLabel = el('label', '', `${key === 'start' ? 'Start' : 'End'} · seconds`);
         const input = el('input');
-        input.type = 'number'; input.min = '0'; input.step = '0.01'; input.required = true;
+        input.type = 'number'; input.inputMode = 'decimal'; input.min = '0'; input.step = '0.01'; input.required = true;
         input.value = boundaryText(cut[key]);
         input.setAttribute('aria-label', `Cut ${index + 1} ${key} in seconds`);
         input.addEventListener('input', () => changeBoundary(key, input.value === '' ? null : Number(input.value)));
@@ -1047,15 +1067,18 @@
     }
     return state.cuts.map((cut) => ({ ...cut, start: Number(cut.start), end: Number(cut.end), approved: Boolean(cut.approved), confidence: Number.isFinite(cut.confidence) ? cut.confidence : 1, reason: cut.reason || 'Manual cut', source: cut.source || 'manual' }));
   }
-  async function saveCuts(silent = false) {
-    const cuts = validateCuts();
-    const result = await api(episodeURL(state.detail.id, '/cuts'), { method: 'POST', body: { cuts } });
+  async function writeCuts(path, body, token) {
+    if (!token) throw new Error('Wait for this episode to finish loading before editing cuts.');
+    const result = await api(path, { method: 'POST', headers: { 'X-Castwell-Cut-Token': token }, body });
+    state.detailRequest++;
     state.cutsDirty = false;
     state.cutsSignature = '';
     state.cleanedKey = ''; state.cleanedTranscript = null;
-    if (result.id || result.episode) state.detail = result.episode || result;
-    else state.detail.cuts = cuts;
+    state.detail = result.episode || result;
     renderDetail();
+  }
+  async function saveCuts(silent = false) {
+    await writeCuts(episodeURL(state.detail.id, '/cuts'), { cuts: validateCuts() }, state.cutEditToken);
     if (!$('cut-history').hidden) loadCutHistory();
     if (!silent) toast('Cuts saved. Export cleaned audio to apply them.');
   }
@@ -1153,14 +1176,19 @@
     if ((!force && (now - state.lastPositionSave < 5000 || audio.paused)) || state.lastPosition === position) return;
     const id = state.detail.id;
     state.lastPositionSave = now; state.lastPosition = position;
+    const write = state.positionWrite = Symbol();
     try {
       await api(episodeURL(id, '/state'), { method: 'PATCH', body: { position }, keepalive: force });
+      if (state.detail?.id !== id || state.positionWrite !== write) return;
       const episode = state.episodes.find((item) => item.id === id);
       if (episode) episode.position = position;
-      if (state.detail?.id === id) state.detail.position = position;
+      state.detail.position = position;
     } catch (error) {
+      if (state.detail?.id !== id || state.positionWrite !== write) return;
       state.lastPosition = null;
       if (!state.progressWarning) { state.progressWarning = true; toast(`Playback progress could not be saved. ${error.message}`, true); }
+    } finally {
+      if (state.positionWrite === write) state.positionWrite = null;
     }
   }
   function updateMiniPlayer() {
@@ -1320,7 +1348,7 @@
   }
   function updateMarkControls() {
     const previewing = Boolean(state.cutPreview);
-    const unavailable = previewing || state.actionBusy || !state.detail?.has_audio || ACTIVE.has(state.detail?.status);
+    const unavailable = previewing || state.actionBusy || !state.detail?.cut_edit_token || !state.detail?.has_audio || ACTIVE.has(state.detail?.status);
     const help = previewing ? 'Stop the preview to use the episode playhead.' : '';
     for (const button of [$('mark-cut-start'), $('mark-cut-end'), ...$('cut-list').querySelectorAll('.set-playhead')]) {
       button.disabled = unavailable || (button.id === 'mark-cut-end' && state.markStart === null);
@@ -1333,6 +1361,7 @@
   async function loadCutHistory() {
     if (!state.detail) return;
     const id = state.detail.id;
+    const token = state.cutEditToken;
     visible('cut-history', true); $('cut-history').textContent = 'Loading saved revisions…';
     try {
       const result = await api(episodeURL(id, '/revisions'));
@@ -1348,14 +1377,16 @@
         const restore = el('button', 'text-button', 'Restore');
         restore.disabled = ACTIVE.has(state.detail.status);
         restore.addEventListener('click', async () => {
+          if (state.actionBusy || state.detail?.id !== id) return;
           if (!window.confirm('Restore this saved cut revision? Current cuts will be replaced, and you can export a new cleaned audio copy.')) return;
+          setActionBusy(true);
           restore.disabled = true;
           try {
-            await api(episodeURL(id, `/revisions/${encodeURIComponent(revision.id)}/restore`), { method: 'POST', body: {} });
-            state.cutsDirty = false; state.cutsSignature = ''; state.cleanedKey = ''; state.cleanedTranscript = null;
+            await writeCuts(episodeURL(id, `/revisions/${encodeURIComponent(revision.id)}/restore`), {}, token);
             await refreshLibrary(); await loadCutHistory();
             toast('Cut revision restored. Export cleaned audio to apply it.');
           } catch (error) { showError('detail-error', error); restore.disabled = false; }
+          finally { setActionBusy(false); }
         });
         row.append(label, restore); $('cut-history').append(row);
       }
@@ -1508,7 +1539,10 @@
         const input = $(id), value = settings[key] ?? defaults[key];
         if (input.type === 'checkbox') input.checked = Boolean(value);
         else {
-          if (input.tagName === 'SELECT' && ![...input.options].some((option) => option.value === String(value))) input.add(new Option(String(value), String(value)));
+          if (input.tagName === 'SELECT' && ![...input.options].some((option) => option.value === String(value))) {
+            const label = settings.home_server && key === 'transcription_model' ? 'Large v3 · on home server' : String(value);
+            input.add(new Option(label, String(value)));
+          }
           input.value = value;
         }
         input.disabled = (settings.env_overrides || []).includes(key);
@@ -1520,9 +1554,15 @@
       $('ai-key-status').textContent = settings.key_configured ? 'An API key is securely configured on the server.' : 'No server API key configured. Local AI servers may not need one. For a hosted service, set CASTWELL_AI_KEY in the server environment.';
       $('ai-configured-indicator').textContent = settings.ai_base_url && settings.ai_model ? 'Connected settings' : 'Optional';
       updateDetectionPolicyControls();
-      $('settings-overrides').textContent = settings.env_overrides?.length ? 'Some settings are managed by the server environment.' : 'Settings are stored locally on this server.';
+      $('settings-overrides').textContent = settings.home_server ? 'Shared settings apply to every device on this server.'
+        : settings.env_overrides?.length ? 'Some settings are managed by the server environment.' : 'Settings are stored locally on this server.';
+      visible('prepare-model', !settings.home_server);
+      if (settings.home_server) {
+        $('ai-key-status').textContent = 'Qwen runs locally on your home server. No API key is needed.';
+        $('model-status').textContent = 'Whisper large v3 is installed on your home server.';
+      }
       $('save-settings').disabled = false;
-      await Promise.allSettled([loadDiagnostics(), pollModelStatus()]);
+      await Promise.allSettled(settings.home_server ? [loadDiagnostics()] : [loadDiagnostics(), pollModelStatus()]);
     } catch (error) { showError('settings-error', error); }
   }
   async function saveSettings(showToast = true) {
@@ -1764,7 +1804,11 @@
   $('audio-player').addEventListener('loadedmetadata', () => {
     const audio = $('audio-player');
     if (state.pendingSeek !== null) {
+      // A passive resume or timeline switch must not overwrite another device's
+      // progress when this tab is hidden. A cleaned seek can land past a cut.
+      const passive = state.lastPosition === null || state.lastPosition === Number(state.pendingSeek.toFixed(2));
       audio.currentTime = Math.min(Number.isFinite(audio.duration) ? audio.duration : Infinity, state.audioVersion === 'cleaned' ? cleanTime(state.pendingSeek) : state.pendingSeek);
+      if (passive) state.lastPosition = Number(playhead().toFixed(2));
       state.pendingSeek = null;
     }
     audio.playbackRate = Number($('playback-speed').value) || 1;

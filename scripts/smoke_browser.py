@@ -692,6 +692,72 @@ def run_boundary_preview_browser(page, base, episode_id, artifacts):
     page.remove_listener('request', record_write)
 
 
+def check_mobile_resume(page, base, episode_id, local_only):
+    """A phone inspecting a cleaned episode must not reset desktop playback."""
+    from playwright.sync_api import expect
+
+    note("Browser: check touch controls and protect shared progress from a paused phone")
+    state_path = f"/api/episodes/{episode_id}/state"
+    previous = episode(page, episode_id)["position"]
+    # The original 3-7 second cut maps to one point on the cleaned timeline.
+    assert page.request.patch(state_path, data={"position": 5}).ok
+    context = page.context.browser.new_context(base_url=base, is_mobile=True, has_touch=True,
+                                               viewport={"width": 320, "height": 640})
+    try:
+        context.route("**/*", local_only)
+        phone = context.new_page()
+        writes = []
+        phone.on("request", lambda r: writes.append(r.post_data_json)
+                 if r.method == "PATCH" and urlsplit(r.url).path == state_path else None)
+        phone.goto(base, wait_until="networkidle")
+        assert phone.locator(".brand").bounding_box()["y"] >= 0
+        phone.locator("#episodes").get_by_role("button", name=f"Open {TITLE}", exact=True).tap()
+        wait_js(phone, """() => {
+            const a = document.querySelector('#audio-player');
+            return a.readyState >= 2 && a.paused && !a.seeking && Math.abs(a.currentTime - 3) < .05;
+        }""", label="phone resumed inside a removed passage")
+        assert page.request.patch(state_path, data={"position": 10}).ok
+        phone.evaluate("""() => {
+            Object.defineProperty(document, 'hidden', {configurable: true, value: true});
+            document.dispatchEvent(new Event('visibilitychange'));
+            delete document.hidden;
+        }""")
+        phone.locator("#tab-cuts").tap()
+        phone.locator("#cut-list").scroll_into_view_if_needed()
+        expect(phone.locator("#close-detail")).to_be_in_viewport()
+        assert phone.locator("#episode-dialog").evaluate("""d => {
+            const title = d.querySelector('#detail-title');
+            const saved = title.textContent;
+            title.textContent = 'Recording'.repeat(12);
+            const fits = d.scrollWidth <= d.clientWidth + 1;
+            title.textContent = saved;
+            return fits;
+        }"""), "Long recording filenames must wrap in the phone dialog"
+        phone.locator("#close-detail").tap()
+        for control in ("mini-back", "mini-toggle", "mini-dismiss"):
+            button = phone.locator(f"#{control}")
+            expect(button).to_be_in_viewport()
+            box = button.bounding_box()
+            assert min(box["width"], box["height"]) >= 44, (control, box)
+        assert not writes and episode(page, episode_id)["position"] == 10, writes
+        phone.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(phone.locator('#hero-meta')).to_contain_text("Resume at 0:10")
+        phone.locator("#mini-open").tap()
+        wait_js(phone, """() => {
+            const a = document.querySelector('#audio-player');
+            return a.paused && !a.seeking && Math.abs(a.currentTime - 6) < .05;
+        }""", label="paused phone picked up desktop progress on the cleaned timeline")
+        phone.locator("#close-detail").tap()
+        expect(phone.locator("#mini-back")).to_be_visible()
+        assert not writes, writes
+        with phone.expect_response(lambda r: r.request.method == "PATCH" and urlsplit(r.url).path == state_path):
+            phone.locator("#mini-back").tap()
+        assert episode(page, episode_id)["position"] == 0, "Intentional phone seeks must still save"
+    finally:
+        context.close()
+        assert page.request.patch(state_path, data={"position": previous}).ok
+
+
 def run_browser(base, feed, audio, transcript_file, workspace, chromium, artifacts):
     from playwright.sync_api import sync_playwright, expect
 
@@ -924,6 +990,7 @@ def run_browser(base, feed, audio, transcript_file, workspace, chromium, artifac
             expect(page.locator("#episodes .episode-card")).to_have_count(3)
             screenshot("desktop-library")
 
+            check_mobile_resume(page, base, episode_id, local_only)
             note("Browser: verify the 390-pixel mobile library and review layout")
             page.set_viewport_size({"width": 390, "height": 844})
             wait_js(page, "() => document.documentElement.scrollWidth <= innerWidth + 1", label="mobile library without horizontal overflow")
